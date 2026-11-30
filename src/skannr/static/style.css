@@ -1299,6 +1299,7 @@ td button {
 .detail-list dd {
   margin: 0;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .detail-table {

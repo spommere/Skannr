@@ -3214,13 +3214,15 @@ function valueList(value) {
   return [value];
 }
 
-function bluetoothServiceList(uuids) {
-  return valueList(uuids).map(bluetoothServiceLabel).join(", ");
+function bluetoothServiceList(uuids, showFullVendorUuids = false) {
+  return valueList(uuids)
+    .map((uuid) => bluetoothServiceLabel(uuid, showFullVendorUuids))
+    .join(", ");
 }
 
-function bluetoothServiceLabel(uuid) {
+function bluetoothServiceLabel(uuid, showFullVendorUuid = false) {
   const shortId = bluetoothAssignedNumber(uuid);
-  if (!shortId) return customBluetoothUuidLabel(uuid);
+  if (!shortId) return customBluetoothUuidLabel(uuid, showFullVendorUuid);
   if (bluetoothMemberUuid(shortId)) {
     const label = `Member UUID ${shortId.toUpperCase()}`;
     const name = bluetoothUuidNames[shortId.toLowerCase()];
@@ -3250,11 +3252,13 @@ function bluetoothAssignedNumber(uuid) {
   return match ? match[1] : "";
 }
 
-function customBluetoothUuidLabel(uuid) {
+function customBluetoothUuidLabel(uuid, showFullUuid = false) {
   const text = String(uuid || "").trim();
   if (!text) return "";
   const compact = text.replace(/[^0-9a-fA-F]/g, "");
-  if (compact.length > 8) return `Vendor UUID ${compact.slice(0, 8)}...`;
+  if (compact.length > 8) {
+    return showFullUuid ? `Vendor UUID ${text}` : `Vendor UUID ${compact.slice(0, 8)}...`;
+  }
   return text;
 }
 
@@ -6564,7 +6568,7 @@ function buildBluetoothDetail(mac) {
         ["Names Observed", compactList(bluetoothObservedNames(device), 8)],
         ["Find My", device.findmy_accessory ? (device.findmy_label || "Apple Find My accessory") : ""],
         ["Find My Payload", findmyPayloadText(device)],
-        ["Services / UUIDs", bluetoothServiceList(device.service_uuids)],
+        ["Services / UUIDs", bluetoothServiceList(device.service_uuids, true)],
         ["Adv Data Hex", advDataHexText(device.adv_data_hex)],
         ["Model", device.model_number],
         ["Serial", device.serial_number],
