@@ -620,12 +620,17 @@ Services / UUIDs fields. Member UUIDs are labeled explicitly, for example
 
 Apple Find My accessories are detected from BLE manufacturer data, not from
 names or GATT reads. Bleak exposes Apple company ID `0x004C` separately from
-the payload bytes, so Skannr matches payload byte `0x12` and records compact
-fields only: `findmy_accessory`, `findmy_label`, `findmy_payload_type`,
-`findmy_status`, and `findmy_hint`. This intentionally does not claim an
-AirTag-specific identity because AirTags, AirPods cases, and third-party Find
-My accessories can share the same advertisement family, and the BLE address
-rotates.
+the payload bytes, so Skannr matches payload type `0x12`. For complete frames,
+it reads the declared payload length, status byte, and hint byte while leaving
+the rotating public-key bytes uninterpreted and out of the detail display. The
+status classifies the broadcast as Apple device, AirTag, third-party Find My
+accessory, or AirPods. Tracker classes also carry coarse battery state and a
+maintained bit indicating whether the owner connected during the current key
+rotation period. The live BLE row shows the advertised class immediately.
+Short `0x02` frames still carry the status class, but omit the rotating key and
+hint. This is the class claimed by the broadcast, not authenticated hardware
+identity: it cannot distinguish an iPhone from an iPad or identify an AirPods
+model, and a broadcast can misrepresent its class. BLE addresses rotate.
 
 ### BLE Identify (`ble_identify`)
 

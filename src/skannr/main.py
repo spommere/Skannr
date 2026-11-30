@@ -1628,8 +1628,15 @@ def record_live_observation(event):
             "findmy_accessory": bool(data.get("findmy_accessory")),
             "findmy_label": data.get("findmy_label") or "",
             "findmy_payload_type": data.get("findmy_payload_type") or "",
+            "findmy_payload_length": data.get("findmy_payload_length") or "",
             "findmy_status": data.get("findmy_status") or "",
             "findmy_hint": data.get("findmy_hint") or "",
+            "findmy_battery_state": data.get("findmy_battery_state") or "",
+            "findmy_owner_recently_connected": data.get(
+                "findmy_owner_recently_connected"
+            ),
+            "findmy_frame_note": data.get("findmy_frame_note") or "",
+            "findmy_device_class": data.get("findmy_device_class") or "",
         }
         with runtime["live_observations_lock"]:
             runtime["live_observations"]["bluetooth"][mac] = observation
@@ -3238,8 +3245,13 @@ BLUETOOTH_DEVICE_BROWSER_KEYS = {
     "finding_count",
     "firmware_revision",
     "findmy_accessory",
+    "findmy_battery_state",
     "findmy_hint",
     "findmy_label",
+    "findmy_owner_recently_connected",
+    "findmy_frame_note",
+    "findmy_device_class",
+    "findmy_payload_length",
     "findmy_payload_type",
     "findmy_status",
     "first_seen",
@@ -3732,17 +3744,20 @@ def browser_group_member_summary(record, source):
         names = record.get("names") or (
             [record.get("name")] if record.get("name") else []
         )
+        identity = (
+            (record.get("findmy_label") or "Apple Find My accessory")
+            if record.get("findmy_accessory")
+            else (
+                names[0]
+                if names
+                else record.get("manufacturer")
+                or record.get("manufacturer_name")
+                or ""
+            )
+        )
         member.update(
             {
-                "identity": (
-                    names[0]
-                    if names
-                    else (
-                        record.get("manufacturer")
-                        or record.get("manufacturer_name")
-                        or ""
-                    )
-                ),
+                "identity": identity,
                 "names": names[:6],
                 "service_uuids": (record.get("service_uuids") or [])[:8],
                 "seen_count": record.get("seen_count") or 0,
@@ -3922,6 +3937,10 @@ def update_randomized_bluetooth_group(group, record):
     group["randomized_group_count"] += int(
         record.get("randomized_group_count") or record.get("device_count") or 1
     )
+    if record.get("findmy_accessory"):
+        group["findmy_accessory"] = True
+        group["findmy_device_class"] = record.get("findmy_device_class") or ""
+        group["findmy_label"] = record.get("findmy_label") or "Apple Find My accessory"
     increment_group_counts(
         group, record, ("seen_count", "update_count", "lost_count", "finding_count")
     )
@@ -5073,13 +5092,30 @@ def overlay_bluetooth_live_observations(records, live_observations, stats):
             "vendor_prefix",
             "findmy_label",
             "findmy_payload_type",
+            "findmy_payload_length",
             "findmy_status",
             "findmy_hint",
+            "findmy_battery_state",
+            "findmy_owner_recently_connected",
+            "findmy_frame_note",
+            "findmy_device_class",
         ):
-            if observation.get(field):
+            if observation.get(field) not in (None, ""):
                 record[field] = observation[field]
         if observation.get("findmy_accessory"):
             record["findmy_accessory"] = True
+            for field in (
+                "findmy_label",
+                "findmy_payload_type",
+                "findmy_payload_length",
+                "findmy_status",
+                "findmy_hint",
+                "findmy_battery_state",
+                "findmy_owner_recently_connected",
+                "findmy_frame_note",
+                "findmy_device_class",
+            ):
+                record[field] = observation.get(field)
         for uuid in observation.get("service_uuids") or []:
             append_unique(record, "service_uuids", uuid)
         update_signal_from_live(record, observation.get("signal_latest"))

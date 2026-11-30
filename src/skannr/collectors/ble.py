@@ -1078,17 +1078,20 @@ class BLECollector(BaseCollector):
             merged["service_uuids"] = list(previous.get("service_uuids") or [])
         if not merged.get("adv_data_hex") and previous.get("adv_data_hex"):
             merged["adv_data_hex"] = previous.get("adv_data_hex")
-        for field in (
-            "findmy_accessory",
-            "findmy_status",
-            "findmy_hint",
-            "findmy_label",
-        ):
-            if merged.get(field) in (None, "") and previous.get(field) not in (
-                None,
-                "",
+        if not merged.get("findmy_accessory"):
+            for field in (
+                "findmy_accessory",
+                "findmy_payload_length",
+                "findmy_status",
+                "findmy_hint",
+                "findmy_label",
+                "findmy_battery_state",
+                "findmy_owner_recently_connected",
+                "findmy_frame_note",
+                "findmy_device_class",
             ):
-                merged[field] = previous.get(field)
+                if merged.get(field) in (None, "") and previous.get(field) not in (None, ""):
+                    merged[field] = previous.get(field)
         return merged
 
     def display_payload_changed(self, previous, current):
@@ -1100,8 +1103,13 @@ class BLECollector(BaseCollector):
             "service_uuids",
             "adv_data_hex",
             "findmy_accessory",
+            "findmy_payload_length",
             "findmy_status",
             "findmy_hint",
+            "findmy_battery_state",
+            "findmy_owner_recently_connected",
+            "findmy_frame_note",
+            "findmy_device_class",
         )
         for field in fields:
             if previous.get(field) != current.get(field):
@@ -1150,7 +1158,7 @@ class BLECollector(BaseCollector):
         }
 
     def findmy_accessory_fields(self, advertisement):
-        """Return compact Apple Find My accessory markers from manufacturer data."""
+        """Decode non-key metadata from an Apple Find My advertisement."""
         if advertisement is None:
             return {}
         data = getattr(advertisement, "manufacturer_data", None) or {}
@@ -1160,17 +1168,44 @@ class BLECollector(BaseCollector):
         if payload is None:
             payload = data.get(str(self.APPLE_COMPANY_ID))
         payload = bytes(payload or b"")
-        if not payload or payload[0] != self.APPLE_FINDMY_PAYLOAD_TYPE:
+        if len(payload) < 2 or payload[0] != self.APPLE_FINDMY_PAYLOAD_TYPE:
             return {}
         fields = {
             "findmy_accessory": True,
             "findmy_label": "Apple Find My accessory",
             "findmy_payload_type": "0x{:02X}".format(payload[0]),
+            "findmy_payload_length": "0x{:02X}".format(payload[1]),
         }
-        if len(payload) >= 2:
-            fields["findmy_status"] = "0x{:02X}".format(payload[1])
-        if len(payload) >= 4:
-            fields["findmy_hint"] = "0x{}".format(payload[2:4].hex().upper())
+        # The status byte's device-class bits distinguish Apple devices,
+        # AirTags, third-party Find My accessories, and AirPods. The high two
+        # bits carry battery class; bit 2 is the owner-connection flag for
+        # tracker classes. Do not expose rotating key bytes.
+        if len(payload) >= 3:
+            status = payload[2]
+            fields["findmy_status"] = "0x{:02X}".format(status)
+            class_code = (status >> 4) & 0x03
+            device_class, label = (
+                ("apple_device", "Apple device (iPhone/iPad/Mac class)"),
+                ("airtag", "AirTag"),
+                ("findmy_accessory", "Third-party Find My accessory"),
+                ("airpods", "AirPods"),
+            )[class_code]
+            fields["findmy_device_class"] = device_class
+            fields["findmy_label"] = label
+            if class_code:
+                fields["findmy_battery_state"] = (
+                    "full",
+                    "medium",
+                    "low",
+                    "critical",
+                )[(status >> 6) & 0x03]
+                fields["findmy_owner_recently_connected"] = bool(status & 0x04)
+        if payload[1] == 0x19 and len(payload) >= 27:
+            fields["findmy_hint"] = "0x{:02X}".format(payload[26])
+        else:
+            fields["findmy_frame_note"] = (
+                "short frame; rotating key and hint unavailable"
+            )
         return fields
 
     def company_identifiers(self):

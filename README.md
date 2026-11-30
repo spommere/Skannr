@@ -1461,12 +1461,18 @@ data, for example `N62N1 | Mfr: AR Timing (0x0201)`. The raw name,
 manufacturer-data company ID, and advertised UUIDs remain separate in the
 stored data for later drilldown.
 
-Apple Find My accessories are flagged from Apple manufacturer data when the
-payload type byte is `0x12` after company ID `0x004C`. The BLE row and device
-detail show `Apple Find My accessory` plus compact status/hint bytes when
-present. This identifies Find My protocol advertisements, not a specific
-physical tag: AirTags, AirPods cases, and third-party Find My accessories can
-share this pattern, and their BLE MAC addresses rotate.
+Apple Find My advertisements are flagged from Apple manufacturer data when the
+payload type byte is `0x12` after company ID `0x004C`. The status byte classifies
+the broadcast as an Apple device, AirTag, third-party Find My accessory, or
+AirPods; Skannr shows that class in the live BLE row as soon as it is seen.
+Tracker classes also show the coarse battery state and whether the owner
+connected during the current key period. Short `0x02` frames still expose the
+status class, but do not include the rotating key or hint. The detail view
+shows the payload type, length, class, raw status, and applicable battery and
+owner fields without displaying rotating public-key bytes. This is the class
+claimed by the advertisement, not authenticated hardware identity: it cannot
+distinguish an iPhone from an iPad, identify an AirPods model, or prove that a
+claimed class is genuine. BLE addresses rotate.
 
 The Services / UUIDs column decodes common Bluetooth SIG UUIDs, such as `180A`
 to `Device Information`. Optional local UUID mapping files can also decode

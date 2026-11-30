@@ -273,7 +273,7 @@ def bluetooth_identity_bucket(record):
                     label = visible
             return (kind, label)
     if (record or {}).get("findmy_accessory"):
-        return ("findmy", "Apple Find My accessory")
+        return ("findmy", findmy_identity_label(record))
     names = meaningful_bluetooth_names(record)
     if names:
         return ("name", names[0])
@@ -281,11 +281,23 @@ def bluetooth_identity_bucket(record):
     return ("manufacturer", manufacturer)
 
 
+def findmy_identity_label(record):
+    """Return a class-aware label for a Find My advertisement cluster."""
+    labels = {
+        "apple_device": "Apple devices",
+        "airtag": "AirTags",
+        "findmy_accessory": "Third-party Find My accessories",
+        "airpods": "AirPods",
+    }
+    device_class = str((record or {}).get("findmy_device_class") or "")
+    return labels.get(device_class, "Apple Find My accessories")
+
+
 def bluetooth_group_label(record):
     """Return the Subject History label for a Bluetooth aggregate row."""
     kind, label = bluetooth_identity_bucket(record)
     if kind == "findmy":
-        return "Apple Find My accessory randomized devices"
+        return "{} with rotating addresses".format(label)
     if kind == "name":
         return "{} randomized Bluetooth devices".format(label)
     display = bluetooth_visible_manufacturer_label(

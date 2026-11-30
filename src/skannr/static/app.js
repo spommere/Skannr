@@ -3105,6 +3105,7 @@ function renderBleEvent(event) {
   const data = event.data;
   const key = data.mac;
   const current = rows.ble.get(key) || {};
+  const hasFindMyFrame = Boolean(data.findmy_accessory);
   const merged = {
     ...current,
     ...data,
@@ -3113,9 +3114,32 @@ function renderBleEvent(event) {
     manufacturer: data.manufacturer || current.manufacturer || null,
     service_uuids: Array.isArray(data.service_uuids) && data.service_uuids.length ? data.service_uuids : (current.service_uuids || []),
     findmy_accessory: data.findmy_accessory !== undefined ? data.findmy_accessory : current.findmy_accessory,
-    findmy_status: data.findmy_status || current.findmy_status || "",
-    findmy_hint: data.findmy_hint || current.findmy_hint || "",
-    findmy_label: data.findmy_label || current.findmy_label || "",
+    findmy_payload_length: hasFindMyFrame
+      ? (data.findmy_payload_length || "")
+      : (data.findmy_payload_length || current.findmy_payload_length || ""),
+    findmy_status: hasFindMyFrame
+      ? (data.findmy_status || "")
+      : (data.findmy_status || current.findmy_status || ""),
+    findmy_hint: hasFindMyFrame
+      ? (data.findmy_hint || "")
+      : (data.findmy_hint || current.findmy_hint || ""),
+    findmy_label: hasFindMyFrame
+      ? (data.findmy_label || "")
+      : (data.findmy_label || current.findmy_label || ""),
+    findmy_battery_state: hasFindMyFrame
+      ? (data.findmy_battery_state || "")
+      : (data.findmy_battery_state || current.findmy_battery_state || ""),
+    findmy_owner_recently_connected: hasFindMyFrame
+      ? data.findmy_owner_recently_connected
+      : (data.findmy_owner_recently_connected !== undefined
+        ? data.findmy_owner_recently_connected
+        : current.findmy_owner_recently_connected),
+    findmy_frame_note: hasFindMyFrame
+      ? (data.findmy_frame_note || "")
+      : (data.findmy_frame_note || current.findmy_frame_note || ""),
+    findmy_device_class: hasFindMyFrame
+      ? (data.findmy_device_class || "")
+      : (data.findmy_device_class || current.findmy_device_class || ""),
     last_seen: event.timestamp,
     last_seen_epoch: event.timestamp_epoch
   };
@@ -3169,7 +3193,7 @@ function renderBleTable() {
     const tr = document.createElement("tr");
     [
       ["ble-col-mac", detailLink(item.mac || "", "bluetooth-device", item.mac || "")],
-      ["ble-col-identity", bleDeviceIdentity(item, false)],
+      ["ble-col-identity", bleLiveIdentityCell(item)],
       ["ble-col-rssi", formatSignal(item.rssi)],
       ["ble-col-services", bluetoothServiceList(item.service_uuids)],
       ["ble-col-last-seen", item.last_seen || ""]
@@ -3189,6 +3213,35 @@ function renderBleTable() {
     tr.appendChild(actionCell);
     tbody.appendChild(tr);
   });
+}
+
+function bleLiveIdentityCell(item) {
+  const identity = bleDeviceIdentity(item, false);
+  const details = bleFindMyScanSummary(item);
+  if (!details) return identity;
+  const container = document.createElement("div");
+  const title = document.createElement("div");
+  title.textContent = identity;
+  container.appendChild(title);
+  const subtitle = document.createElement("div");
+  subtitle.className = "ble-findmy-live-details";
+  subtitle.textContent = details;
+  container.appendChild(subtitle);
+  return {node: container, text: `${identity} ${details}`};
+}
+
+function bleFindMyScanSummary(item) {
+  if (!(item || {}).findmy_accessory) return "";
+  const parts = [];
+  if (item.findmy_device_class) parts.push(item.findmy_device_class.replace(/_/g, " "));
+  if (typeof item.findmy_owner_recently_connected === "boolean") {
+    parts.push(item.findmy_owner_recently_connected
+      ? "owner connected this key period"
+      : "no owner connection this key period");
+  }
+  if (item.findmy_battery_state) parts.push(`battery ${item.findmy_battery_state}`);
+  if (item.findmy_frame_note) parts.push(item.findmy_frame_note);
+  return parts.join(" · ");
 }
 
 function bleDeviceIsRecent(item) {
@@ -6550,7 +6603,13 @@ function buildLanSubjectDetail(key) {
 }
 
 function buildBluetoothDetail(mac) {
-  const device = findBluetoothHistoryDevice(mac);
+  const historyDevice = findBluetoothHistoryDevice(mac);
+  const liveDevice = [...rows.ble.entries()].find(([address]) =>
+    String(address || "").toLowerCase() === String(mac || "").toLowerCase()
+  );
+  const device = liveDevice
+    ? {...(historyDevice || {}), ...liveDevice[1]}
+    : historyDevice;
   const reports = relatedReportsFor("bluetooth-device", mac);
   if (!device) {
     return missingDetail("Bluetooth Device", mac, reports);
@@ -6569,7 +6628,7 @@ function buildBluetoothDetail(mac) {
         ["Find My", device.findmy_accessory ? (device.findmy_label || "Apple Find My accessory") : ""],
         ["Find My Payload", findmyPayloadText(device)],
         ["Services / UUIDs", bluetoothServiceList(device.service_uuids, true)],
-        ["Adv Data Hex", advDataHexText(device.adv_data_hex)],
+        ["Adv Data Hex", device.findmy_accessory ? "" : advDataHexText(device.adv_data_hex)],
         ["Model", device.model_number],
         ["Serial", device.serial_number],
         ["Firmware", device.firmware_revision],
@@ -6609,8 +6668,17 @@ function findmyPayloadText(device) {
   const item = device || {};
   return [
     item.findmy_payload_type ? `type ${item.findmy_payload_type}` : "",
+    item.findmy_payload_length ? `length ${item.findmy_payload_length}` : "",
+    item.findmy_device_class ? `class ${item.findmy_device_class.replace(/_/g, " ")}` : "",
     item.findmy_status ? `status ${item.findmy_status}` : "",
-    item.findmy_hint ? `hint ${item.findmy_hint}` : ""
+    item.findmy_battery_state ? `battery ${item.findmy_battery_state}` : "",
+    typeof item.findmy_owner_recently_connected === "boolean"
+      ? (item.findmy_owner_recently_connected
+        ? "owner connected within current key period"
+        : "no owner connection within current key period")
+      : "",
+    item.findmy_hint ? `hint ${item.findmy_hint}` : "",
+    item.findmy_frame_note || ""
   ].filter(Boolean).join(", ");
 }
 

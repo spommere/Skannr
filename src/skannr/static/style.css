@@ -820,6 +820,12 @@ table {
 .ble-devices-table .ble-col-services { width: 33%; }
 .ble-devices-table .ble-col-last-seen { width: 15%; white-space: nowrap; }
 .ble-devices-table .ble-col-action { width: 8%; white-space: nowrap; }
+.ble-findmy-live-details {
+  color: var(--muted);
+  font-size: 0.82em;
+  line-height: 1.3;
+  margin-top: 3px;
+}
 
 .history-bluetooth-table th:nth-child(1),
 .history-bluetooth-table td:nth-child(1) { width: 12%; }

@@ -28,6 +28,7 @@ from .collectors.usgs import clean_usgs_data
 from .identity_policy import (
     bluetooth_manufacturer_label,
     bluetooth_visible_manufacturer_label,
+    findmy_identity_label,
 )
 from .log_utils import (
     format_epoch,
@@ -4620,7 +4621,7 @@ class ReportsBuilder:
     def ble_private_identity_bucket(self, device, manufacturer):
         """Classify low-identity BLE rows consistently across history/report views."""
         if (device or {}).get("findmy_accessory"):
-            return ("findmy", "Apple Find My accessory")
+            return ("findmy", findmy_identity_label(device))
         return ("manufacturer", manufacturer or "Unknown")
 
     def ble_private_cluster_label(self, cluster_key):
