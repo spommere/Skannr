@@ -3169,7 +3169,7 @@ function renderBleTable() {
     const tr = document.createElement("tr");
     [
       ["ble-col-mac", detailLink(item.mac || "", "bluetooth-device", item.mac || "")],
-      ["ble-col-identity", bleDeviceIdentity(item)],
+      ["ble-col-identity", bleDeviceIdentity(item, false)],
       ["ble-col-rssi", formatSignal(item.rssi)],
       ["ble-col-services", bluetoothServiceList(item.service_uuids)],
       ["ble-col-last-seen", item.last_seen || ""]
@@ -3392,18 +3392,28 @@ function bluetoothMemberUuid(shortId) {
   return String(shortId || "").toLowerCase().startsWith("fe");
 }
 
-function bleDeviceIdentity(item) {
+function bleDeviceIdentity(item, showOtherNames = true) {
   const device = item || {};
   const direct = bluetoothDisplayName(device.name, device.mac);
   const parts = [];
-  if (direct) parts.push(direct);
-  bluetoothDisplayNames(device.names, device.mac)
-    .filter((name) => name !== direct)
-    .forEach((name) => parts.push(name));
+  const names = bluetoothObservedNames(device);
+  const primary = direct || names[0] || "";
+  if (primary) parts.push(primary);
+  const otherNameCount = names.filter(
+    (name) => name.toLowerCase() !== primary.toLowerCase()
+  ).length;
+  if (showOtherNames && otherNameCount) {
+    parts.push(`${otherNameCount} other observed name${otherNameCount === 1 ? "" : "s"}`);
+  }
   const manufacturer = bluetoothManufacturerIdentity(device);
   if (manufacturer) parts.push(`Mfr: ${manufacturer}`);
   if (device.findmy_accessory) parts.push(device.findmy_label || "Apple Find My accessory");
   return parts.join(" | ");
+}
+
+function bluetoothObservedNames(device) {
+  const item = device || {};
+  return bluetoothDisplayNames([item.name, ...(Array.isArray(item.names) ? item.names : [])], item.mac);
 }
 
 function bluetoothDisplayNames(names, mac) {
@@ -6551,6 +6561,7 @@ function buildBluetoothDetail(mac) {
         ["Type", bluetoothDeviceType(device)],
         ["Transport", valueList(device.transports).join(", ")],
         ["Identity", bleDeviceIdentity(device)],
+        ["Names Observed", compactList(bluetoothObservedNames(device), 8)],
         ["Find My", device.findmy_accessory ? (device.findmy_label || "Apple Find My accessory") : ""],
         ["Find My Payload", findmyPayloadText(device)],
         ["Services / UUIDs", bluetoothServiceList(device.service_uuids)],
