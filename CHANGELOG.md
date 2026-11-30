@@ -8,6 +8,21 @@ pre-1.0:
 - `0.3.x`: architecture and collector data-flow changes
 - `1.0.0`: stable operator-facing behavior and config/log compatibility
 
+## 0.3.12 - 2026-11-29
+
+- **Find My device classes.** BLE Scan decodes the advertised status class as
+  Apple device, AirTag, third-party Find My accessory, or AirPods and shows it
+  in the live row on first sighting. The status is an advertised class, not
+  authenticated hardware identity; it cannot distinguish iPhone from iPad.
+- **Find My frame details.** Corrected the status-byte offset, show the
+  applicable tracker battery class and owner-connection bit, and treat short
+  `0x02` frames according to their status class without exposing rotating
+  public-key bytes.
+- **Class-aware BLE history.** Randomized Find My addresses are grouped by
+  advertised device class, with member details labeled by that class.
+- **Live device details.** Opening a BLE scan row uses its live advertisement
+  data, so Find My details are available before history refreshes.
+
 ## 0.3.11 - 2026-11-24
 
 - **Mobile GPSD location.** Added an optional GPSD client for USB/serial GNSS
@@ -28,21 +43,6 @@ pre-1.0:
 - **Limits.** Wi-Fi NAN transport and cryptographic authentication verification
   are not supported. Camera-location alerts are not included; they require a
   camera dataset and loader.
-
-## 0.3.12 - 2026-11-29
-
-- **Find My device classes.** BLE Scan decodes the advertised status class as
-  Apple device, AirTag, third-party Find My accessory, or AirPods and shows it
-  in the live row on first sighting. The status is an advertised class, not
-  authenticated hardware identity; it cannot distinguish iPhone from iPad.
-- **Find My frame details.** Corrected the status-byte offset, show the
-  applicable tracker battery class and owner-connection bit, and treat short
-  `0x02` frames according to their status class without exposing rotating
-  public-key bytes.
-- **Class-aware BLE history.** Randomized Find My addresses are grouped by
-  advertised device class, with member details labeled by that class.
-- **Live device details.** Opening a BLE scan row uses its live advertisement
-  data, so Find My details are available before history refreshes.
 
 ## 0.3.10 - 2026-11-20
 
