@@ -804,7 +804,7 @@ class LLMCollector(BaseCollector):
             return None
         # Cap the delta length: a SKIR > 24h old could otherwise produce
         # 100+ hour mask strings per subject and blow the SKIR token budget.
-        delta_hours = delta_hours[-MAX_DELTA_HOURS:]
+        delta_hours = delta_hours[-self.MAX_DELTA_HOURS:]
         return self._format_presence_timeline(
             [snapshots[h] for h in delta_hours],
             "Delta Since Last Report",
