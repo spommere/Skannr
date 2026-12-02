@@ -8,7 +8,9 @@ and provides live views plus deterministic Insights, Subject History, Alerts,
 and Reports through a browser UI.
 
 Skannr is designed for local monitoring of your own environment. It does not
-perform wireless attacks, packet injection, or cloud-based analysis.
+perform wireless attacks or packet injection. Optional LLM analysis sends
+selected monitoring data to the configured API provider and remains disabled
+unless explicitly enabled.
 
 For architecture, event flow, collector internals, and extension notes, see
 [`DESIGN.md`](DESIGN.md).
@@ -227,6 +229,30 @@ version:
 
 The Python dependencies include Flask, Flask-SocketIO, `simple-websocket`,
 `bleak`, and `scapy` as appropriate for the local Python version.
+
+LLM provider SDKs are optional and require Python 3.10 or newer. Install them
+into Skannr's virtual environment after the normal install:
+
+```bash
+cd ~/Skannr
+.venv/bin/python -m pip install -r requirements/requirements-llm-py310.txt
+```
+
+This install persists in that virtual environment and must be repeated if the
+environment is recreated. To remove the optional SDKs:
+
+```bash
+cd ~/Skannr
+.venv/bin/python -m pip uninstall openai anthropic
+```
+
+Configure the provider in `~/.config/skannr/collectors/llm.yaml`. The example
+uses OpenAI with `model: gpt-6-luna`; leave `base_url` blank for the standard
+API endpoint and put the credential in the local `api_key` field. For DeepSeek,
+set `provider: deepseek` and choose a DeepSeek model; Skannr uses its
+Anthropic-compatible endpoint by default. The SKIR example's 65,536-token
+output cap fits GPT-6 Luna's documented 128,000-token maximum. Keep API keys
+out of `config.example/` and Git.
 
 At the end of installation, `install.sh` runs `scripts/skannr_postcheck.py`
 inside the virtual environment and writes `~/.config/skannr/postcheck.yaml`. The postcheck

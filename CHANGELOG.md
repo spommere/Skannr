@@ -8,6 +8,20 @@ pre-1.0:
 - `0.3.x`: architecture and collector data-flow changes
 - `1.0.0`: stable operator-facing behavior and config/log compatibility
 
+## 0.3.13 - 2026-12-01
+
+- **OpenAI API provider.** Added OpenAI Responses API support for per-subject
+  Analyze and SKIR generation. Select `provider: openai` and configure a
+  provider-supported model and local API key.
+- **Provider choices.** Preserved direct Anthropic Messages support and
+  DeepSeek's Anthropic-compatible endpoint. DeepSeek can use its default
+  endpoint when `base_url` is blank.
+- **Optional SDK setup.** Added `requirements/requirements-llm-py310.txt` for
+  the OpenAI and Anthropic SDKs; the OpenAI SDK requires Python 3.10 or newer.
+- **Configuration and privacy docs.** Updated the example LLM config and
+  operator docs to describe provider selection, model output limits, optional
+  SDK installation, and the monitoring context sent to the selected provider.
+
 ## 0.3.12 - 2026-11-29
 
 - **Find My device classes.** BLE Scan decodes the advertised status class as

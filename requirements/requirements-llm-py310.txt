@@ -1,0 +1,4 @@
+# Optional LLM API providers. Install separately from the dashboard runtime.
+# The current OpenAI Python SDK requires Python 3.10 or newer.
+anthropic
+openai>=1.66.0

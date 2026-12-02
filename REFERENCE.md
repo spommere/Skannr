@@ -388,6 +388,32 @@ Live Remote ID proximity alerts need GPSD. Observer coordinates are not written
 to Remote ID events/history unless `store_observer_track: true` is explicitly
 set. The ordinary GPSD status event remains coordinate-free.
 
+### LLM and SKIR: `collectors/llm.yaml`
+
+LLM calls are opt-in and send selected subject/report context to the configured
+API provider. Install the optional provider SDKs from
+`requirements/requirements-llm-py310.txt` on Python 3.10 or newer.
+
+| Parameter | Meaning |
+| --- | --- |
+| `enabled` | Enables the optional LLM action. |
+| `provider` | API implementation: `deepseek`, `openai`, or `anthropic`. `anthropic` preserves existing Anthropic-compatible configurations. |
+| `model` | Provider-specific model ID for per-subject analysis and, by default, SKIR. The OpenAI example uses `gpt-6-luna`. |
+| `skir_model` | Optional provider-specific model ID override for SKIR only. |
+| `api_key` | API credential. Store it only in `~/.config/skannr/collectors/llm.yaml`; do not commit it. |
+| `base_url` | Optional API endpoint override. DeepSeek defaults to `https://api.deepseek.com/anthropic`; OpenAI uses its standard endpoint when blank; Anthropic uses its SDK default when blank. |
+| `analyze_max_tokens` | Maximum generated tokens for per-subject analysis. |
+| `context_tail_bytes` | Maximum tail-read size for raw event context used by per-subject analysis. |
+| `generate_skir` | Enables on-demand and scheduled Skannr Intelligence Report generation. |
+| `skir_max_tokens` | Maximum generated tokens for SKIR. The selected model must support this output limit. |
+| `skir_schedule_cron` | Local-time cron schedule for automatic SKIR generation; empty disables the schedule. |
+
+SKIR requests include selected Subject History fields, presence timelines, and
+high-priority report summaries. They can contain device identifiers such as
+MAC/BSSID addresses, SSIDs, hostnames, IP addresses, callsigns, and radio
+observations. Calls go to the provider selected above. Costs are shown only for
+models with a matching entry in Skannr's local price table.
+
 ### Remote ID broadcasts
 
 Skannr decodes OpenDroneID Basic ID, Location, Self ID, System, and Operator ID

@@ -1647,6 +1647,12 @@ rule-based heuristics over materialized Subject History. LLM-powered analysis
 is available separately through the LLM collector (per-subject "Analyze"
 button and scheduled SKIR intelligence reports).
 
+The LLM collector supports OpenAI Responses and Anthropic Messages APIs.
+DeepSeek uses its Anthropic-compatible endpoint by default. Provider SDKs are
+optional; missing SDKs leave the collector offline without affecting the
+dashboard. LLM calls are disabled by default and send selected subject fields,
+presence timelines, and report summaries to the configured API provider.
+
 ### Reports
 
 Reports are slower longitudinal summaries over the selected view window. They

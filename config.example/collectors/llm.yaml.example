@@ -6,12 +6,16 @@ description: Local LLM-powered subject analysis
 acquisition_mode: poll
 enabled: false
 
-provider: anthropic
-model: deepseek-v4-flash
+# API provider: openai, deepseek, or anthropic.
+# "anthropic" also keeps existing Anthropic-compatible configurations working.
+provider: openai
+model: gpt-6-luna
 api_key: ""
-# Base URL for the Anthropic-compatible API endpoint.  For DeepSeek:
-#   base_url: https://api.deepseek.com/anthropic
+# Optional API base URL. DeepSeek defaults to its Anthropic-compatible endpoint;
+# OpenAI uses the official endpoint when this is blank. Set model to a valid
+# model ID for the selected provider.
 base_url: ""
+# For DeepSeek instead, set provider: deepseek and model: deepseek-v4-flash.
 
 # Token budget for subject analysis.
 analyze_max_tokens: 2048
@@ -25,13 +29,13 @@ context_tail_bytes: 131072
 # runtime/logs/skir/ and a new "Intel Report" tab appears in the UI.
 generate_skir: false
 
-# Token budget for SKIR generation (needs more than per-subject analyze).
+# Maximum output tokens for SKIR generation. This limit must be supported by
+# the selected model; OpenAI models have model-specific output limits.
 skir_max_tokens: 65536
 
 # Model override for SKIR generation.  When empty, uses the main 'model'.
-# The SKIR task benefits from a larger model (e.g. deepseek-v4-pro)
-# while per-subject Analyze can stay with a cheaper one (e.g. flash).
-# skir_model: deepseek-v4-pro
+# Optional provider-specific override when SKIR should use another model.
+# skir_model: <model ID supported by the selected provider>
 
 # Cron schedule for automatic SKIR generation (local time).
 # Default: daily at 08:00.  Leave empty to disable scheduled generation.

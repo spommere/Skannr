@@ -1,9 +1,10 @@
 """LLM-powered subject analysis ("Analyze" button on detail panels).
 
 Gated behind ``~/.config/skannr/collectors/llm.yaml`` — file absent or
-``enabled: false`` and the feature is hidden.  Uses the Anthropic SDK
-over an Anthropic-compatible endpoint (e.g. DeepSeek).  Each request is
-logged to ``runtime/logs/llm/YYYY-MM-DD.jsonl`` with token usage and cost.
+``enabled: false`` and the feature is hidden. Supports OpenAI Responses and
+Anthropic Messages APIs (including DeepSeek's Anthropic-compatible endpoint).
+Each request is logged to ``runtime/logs/llm/YYYY-MM-DD.jsonl`` with token
+usage and cost when a price entry is configured.
 """
 
 import json
@@ -143,6 +144,7 @@ class LLMCollector(BaseCollector):
     def __init__(self, config, bus):
         super().__init__(config, bus)
         self._client = None
+        self._provider = None
         self._system_prompt = None
         self._log_dir = None
         self._log_dir_resolved = None
@@ -152,30 +154,62 @@ class LLMCollector(BaseCollector):
     def detect(self):
         model = str(self.config.get("model") or "").strip()
         api_key = str(self.config.get("api_key") or "").strip()
+        provider = str(self.config.get("provider") or "anthropic").strip().lower()
         if not model or not api_key:
             self.state = STATE_OFFLINE
             self.warning = "LLM model or api_key not configured."
             return False
 
-        try:
-            import anthropic
-        except ImportError:
+        if provider not in ("deepseek", "anthropic", "openai"):
             self.state = STATE_OFFLINE
-            self.warning = "Python package 'anthropic' is not installed."
+            self.warning = (
+                "Unsupported LLM provider '{}'. Use deepseek, anthropic, or openai."
+            ).format(provider)
             return False
 
-        kwargs = dict(api_key=api_key, timeout=600.0)
-        base_url = str(self.config.get("base_url") or "").strip()
-        if base_url:
-            kwargs["base_url"] = base_url
-
         try:
-            self._client = anthropic.AsyncAnthropic(**kwargs)
+            if provider == "openai":
+                try:
+                    from openai import AsyncOpenAI
+                except ImportError:
+                    self.state = STATE_OFFLINE
+                    self.warning = (
+                        "Python package 'openai' is not installed. "
+                        "See the LLM provider install instructions."
+                    )
+                    return False
+
+                kwargs = dict(api_key=api_key, timeout=600.0)
+                base_url = str(self.config.get("base_url") or "").strip()
+                if base_url:
+                    kwargs["base_url"] = base_url
+                self._client = AsyncOpenAI(**kwargs)
+            else:
+                try:
+                    import anthropic
+                except ImportError:
+                    self.state = STATE_OFFLINE
+                    self.warning = (
+                        "Python package 'anthropic' is not installed. "
+                        "See the LLM provider install instructions."
+                    )
+                    return False
+
+                kwargs = dict(api_key=api_key, timeout=600.0)
+                base_url = str(self.config.get("base_url") or "").strip()
+                if provider == "deepseek" and not base_url:
+                    base_url = "https://api.deepseek.com/anthropic"
+                if base_url:
+                    kwargs["base_url"] = base_url
+                self._client = anthropic.AsyncAnthropic(**kwargs)
         except Exception as exc:
             self.state = STATE_OFFLINE
-            self.warning = "Failed to create client: {}".format(exc)
+            self.warning = "Failed to create client: {}".format(
+                _safe_provider_error(exc, api_key)
+            )
             return False
 
+        self._provider = provider
         self._load_system_prompt()
         self.state = STATE_ONLINE
         self.warning = None
@@ -253,11 +287,60 @@ class LLMCollector(BaseCollector):
         """
         user_message = "Context:\n{}\n\nQuestion: {}".format(context, question)
         start = time.time()
+        effective_model = model or str(self.config.get("model", "")).strip()
+        system_prompt = system or self._system_prompt or ""
+
+        if self._provider == "openai":
+            kwargs = dict(
+                model=effective_model,
+                instructions=system_prompt,
+                input=user_message,
+                max_output_tokens=max_tokens,
+            )
+            try:
+                response = await self._client.responses.create(**kwargs)
+            except Exception as exc:
+                return (
+                    "LLM call failed: {}".format(
+                        _safe_provider_error(exc, self.config.get("api_key"))
+                    ),
+                    "error",
+                    {},
+                )
+
+            elapsed = time.time() - start
+            usage = _openai_usage(response, elapsed)
+            response_status = str(
+                getattr(response, "status", "completed") or "completed"
+            )
+            if response_status != "completed":
+                details = getattr(response, "incomplete_details", None)
+                reason = getattr(details, "reason", None) if details else None
+                if response_status == "incomplete":
+                    reason_text = " (reason: {})".format(reason) if reason else ""
+                    return (
+                        "OpenAI response was incomplete{}. Check the selected model's "
+                        "output limit and token settings.".format(reason_text),
+                        "error",
+                        usage,
+                    )
+                return (
+                    "OpenAI response ended with status '{}'.".format(response_status),
+                    "error",
+                    usage,
+                )
+
+            text, refusal = _openai_response_text(response)
+            if not text:
+                return ("OpenAI returned no text output.", "no_text", usage)
+            if refusal or any(kw in text.lower() for kw in self._REFUSAL_KEYWORDS):
+                return (text, "refused", usage)
+            return (text, "ok", usage)
 
         kwargs = dict(
-            model=model or str(self.config.get("model", "")).strip(),
+            model=effective_model,
             max_tokens=max_tokens,
-            system=system or self._system_prompt or "",
+            system=system_prompt,
             messages=[{"role": "user", "content": user_message}],
         )
         if max_tokens > 512:
@@ -270,10 +353,16 @@ class LLMCollector(BaseCollector):
             response = await self._client.messages.create(**kwargs)
         except Exception:
             try:
-                del kwargs["thinking"]
+                kwargs.pop("thinking", None)
                 response = await self._client.messages.create(**kwargs)
             except Exception as exc:
-                return ("LLM call failed: {}".format(exc), "error", {})
+                return (
+                    "LLM call failed: {}".format(
+                        _safe_provider_error(exc, self.config.get("api_key"))
+                    ),
+                    "error",
+                    {},
+                )
 
         elapsed = time.time() - start
         text = "".join(
@@ -332,11 +421,13 @@ class LLMCollector(BaseCollector):
         cache_read = usage.get("cache_read_input_tokens", 0)
         cache_write = usage.get("cache_creation_input_tokens", 0)
         regular = max(0, usage.get("input_tokens", 0) - cache_read - cache_write)
-        cost = (
-            cache_read * prices.get("input_cache_hit", 0)
-            + (regular + cache_write) * prices.get("input_cache_miss", 0)
-            + usage.get("output_tokens", 0) * prices.get("output", 0)
-        ) / 1_000_000
+        cost = None
+        if prices:
+            cost = (
+                cache_read * prices.get("input_cache_hit", 0)
+                + (regular + cache_write) * prices.get("input_cache_miss", 0)
+                + usage.get("output_tokens", 0) * prices.get("output", 0)
+            ) / 1_000_000
 
         record = {
             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -348,7 +439,7 @@ class LLMCollector(BaseCollector):
             "cache_read": cache_read,
             "cache_write": cache_write,
             "elapsed": usage.get("elapsed_sec", 0),
-            "cost": round(cost, 6),
+            "cost": round(cost, 6) if cost is not None else None,
         }
 
         try:
@@ -1096,7 +1187,7 @@ class LLMCollector(BaseCollector):
             model=skir_model or str(self.config.get("model", "")),
         )
 
-        if status == "error":
+        if status != "ok":
             return {"error": answer}
 
         # Try to parse JSON from the response
@@ -1468,8 +1559,8 @@ def _public_usage(usage, model=None):
         "cache_write": usage.get("cache_creation_input_tokens", 0),
         "elapsed_sec": usage.get("elapsed_sec", 0),
     }
-    if model:
-        prices = _PRICES.get(model, {})
+    if model and model in _PRICES:
+        prices = _PRICES[model]
         cache_read_tok = result["cache_read"]
         cache_write_tok = result["cache_write"]
         regular_tok = max(0, result["input_tokens"] - cache_read_tok - cache_write_tok)
@@ -1480,3 +1571,51 @@ def _public_usage(usage, model=None):
         ) / 1_000_000
         result["cost"] = round(cost, 6)
     return result
+
+
+def _safe_provider_error(exc, api_key):
+    """Return an SDK error string with the configured credential removed."""
+    message = str(exc)
+    secret = str(api_key or "")
+    if secret:
+        message = message.replace(secret, "[redacted]")
+    return message
+
+
+def _openai_usage(response, elapsed):
+    usage = getattr(response, "usage", None)
+    details = getattr(usage, "input_tokens_details", None) if usage else None
+    return {
+        "input_tokens": getattr(usage, "input_tokens", 0) if usage else 0,
+        "output_tokens": getattr(usage, "output_tokens", 0) if usage else 0,
+        "cache_read_input_tokens": getattr(details, "cached_tokens", 0) if details else 0,
+        "cache_creation_input_tokens": getattr(details, "cache_write_tokens", 0) if details else 0,
+        "elapsed_sec": round(elapsed, 1),
+    }
+
+
+def _openai_response_text(response):
+    """Extract final text and any refusal marker from a Responses API result."""
+    text_parts = []
+    refusal_parts = []
+    for item in getattr(response, "output", []) or []:
+        if getattr(item, "type", "") != "message":
+            continue
+        for block in getattr(item, "content", []) or []:
+            block_type = getattr(block, "type", "")
+            if block_type == "output_text":
+                value = getattr(block, "text", "")
+                if value:
+                    text_parts.append(value)
+            elif block_type == "refusal":
+                value = getattr(block, "refusal", "")
+                if value:
+                    refusal_parts.append(value)
+
+    text = str(getattr(response, "output_text", "") or "")
+    if not text:
+        text = "".join(text_parts)
+    refusal = "".join(refusal_parts)
+    if not text and refusal:
+        text = refusal
+    return text, refusal
