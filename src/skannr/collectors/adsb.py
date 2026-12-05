@@ -9,6 +9,7 @@ import shutil
 import urllib.request
 
 from .base import BaseCollector, STATE_OFFLINE, STATE_ONLINE
+from ..paths import CONFIG_DIR, RUNTIME_LOG_DIR, ensure_owner
 
 ADSB_FIELD_MAX = 160
 
@@ -344,7 +345,6 @@ class ADSBCollector(BaseCollector):
         self._decoder_command = command
         output_dir = decoder_output_dir(self.config)
         os.makedirs(output_dir, exist_ok=True)
-from ..paths import CONFIG_DIR, RUNTIME_LOG_DIR, ensure_owner
 
         ensure_owner(output_dir)
         args = decoder_args(self.config, output_dir, command)
