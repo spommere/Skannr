@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Skannr</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=history-osm-6">
+  <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
 </head>
 <body>
   <header>
@@ -24,10 +25,8 @@
   </header>
 
   <nav class="tabs">
-    <button class="tab active" data-tab="insights">Insights <span class="tab-row-count" data-tab-count="insights"></span></button>
+    <button class="tab active" data-tab="history">History <span class="tab-row-count" data-tab-count="history"></span></button>
     <button class="tab" data-tab="skir" id="tab-btn-skir" style="display:none">Intel Report</button>
-    <button class="tab" data-tab="reports">Reports <span class="tab-row-count" data-tab-count="reports"></span></button>
-    <button class="tab" data-tab="history">Subject History <span class="tab-row-count" data-tab-count="history"></span></button>
     <button class="tab" data-tab="wifi">Wi-Fi Scan <span class="tab-row-count" data-tab-count="wifi"></span><span class="tab-status-dots" data-status-tab="wifi"></span></button>
     <button class="tab" data-tab="wifi_monitor">Wi-Fi Monitor <span class="tab-row-count" data-tab-count="wifi_monitor"></span><span class="tab-status-dots" data-status-tab="wifi_monitor"></span></button>
     <button class="tab" data-tab="bluetooth">Bluetooth <span class="tab-row-count" data-tab-count="bluetooth"></span><span class="tab-status-dots" data-status-tab="bluetooth"></span></button>
@@ -48,39 +47,235 @@
   <div id="global-alerts" class="global-alerts" hidden></div>
 
   <main>
-    <section id="tab-insights" class="panel active">
-      <div class="panel-head">
-        <h2>Insights</h2>
-        <button id="insights-refresh" class="action-button">Manual Refresh</button>
-      </div>
-      <div id="insights-status" class="status-strip muted">Waiting for insights</div>
-      <div class="filter-bar">
-        <div class="source-filter" data-subtab-group="insights" aria-label="Insight source filter"></div>
-        <label>View
-          <select id="insights-activity-filter">
-            <option value="all">All recent</option>
-            <option value="important">Important</option>
-            <option value="recent">Recent</option>
+    <section id="tab-history" class="panel active">
+      <div class="panel-head history-head">
+        <h2>History</h2>
+        <label>Map / correlation range
+          <select id="history-range-filter" aria-label="History query range">
+            <option value="3600">Last hour</option>
+            <option value="86400" selected>Last 24 hours</option>
+            <option value="604800">Last 7 days</option>
+            <option value="all">All retained</option>
           </select>
         </label>
-        <label>Severity
-          <select id="insights-severity-filter">
-            <option value="all">All</option>
-            <option value="warning">Warning only</option>
-            <option value="warning_error">Warning + Error</option>
-            <option value="error">Error only</option>
-          </select>
-        </label>
-        <label>Search
-          <input id="insights-search" type="search" placeholder="Filter visible columns">
-        </label>
+        <button id="history-refresh" class="action-button">Refresh History</button>
       </div>
-      <table id="insights-table" class="system-status-table insights-table">
-        <thead id="insights-head"></thead>
-        <tbody id="insights-list"></tbody>
-      </table>
-    </section>
+      <div id="history-status" class="status-strip muted">Waiting for history</div>
+      <nav class="history-views" role="tablist" aria-label="History views">
+        <button id="history-tab-subjects" class="history-view-tab active" type="button" role="tab" aria-selected="true" aria-controls="history-view-subjects" tabindex="0" data-history-view="subjects">Subjects</button>
+        <button id="history-tab-activity" class="history-view-tab" type="button" role="tab" aria-selected="false" aria-controls="history-view-activity" tabindex="-1" data-history-view="activity">Activity <span class="tab-row-count" data-tab-count="insights"></span></button>
+        <button id="history-tab-patterns" class="history-view-tab" type="button" role="tab" aria-selected="false" aria-controls="history-view-patterns" tabindex="-1" data-history-view="patterns">Patterns <span class="tab-row-count" data-tab-count="reports"></span></button>
+        <button id="history-tab-correlations" class="history-view-tab" type="button" role="tab" aria-selected="false" aria-controls="history-view-correlations" tabindex="-1" data-history-view="correlations">Correlations</button>
+        <button id="history-tab-map" class="history-view-tab" type="button" role="tab" aria-selected="false" aria-controls="history-view-map" tabindex="-1" data-history-view="map">Map</button>
+      </nav>
+      <div id="history-view-subjects" class="history-view active" role="tabpanel" aria-labelledby="history-tab-subjects" tabindex="0">
+        <div id="subjects-status" class="status-strip muted" hidden>Waiting for subject history</div>
+        <div class="filter-bar">
+          <div class="source-filter" data-subtab-group="history" aria-label="Subject history source filter"></div>
+          <label>Search
+            <input id="history-search" type="search" placeholder="Filter visible columns">
+          </label>
+        </div>
+        <div id="history-wifi-panel" class="subpanel history-source-panel" data-source="wifi">
+          <h3>Wi-Fi Access Points</h3>
+          <table>
+            <thead><tr><th>Subject</th><th>Identity</th><th>Vendor</th><th>First Seen</th><th>Last Seen</th><th>Channels / Freq</th><th>Encryption</th><th>Signal</th><th>Seen</th><th>Action</th></tr></thead>
+            <tbody id="history-wifi-aps"></tbody>
+          </table>
+        </div>
+        <div id="history-wifi-monitor-panel" class="subpanel history-source-panel" data-source="wifi_monitor">
+          <h3>Wi-Fi Monitor</h3>
+          <div class="status-strip muted">Monitor-mode AP observations are folded into Wi-Fi Access Points. Client, probe, association, and disconnect activity is shown here.</div>
+          <div id="history-wifi-monitor-empty" class="status-strip muted"></div>
+          <h3>Wi-Fi Clients</h3>
+          <table>
+            <thead><tr><th>Client MAC</th><th>Vendor</th><th>SSIDs</th><th>First Seen</th><th>Last Seen</th><th>Signal</th><th>Probe</th><th>Assoc</th><th>Deauth</th><th>Disassoc</th><th>Action</th></tr></thead>
+            <tbody id="history-wifi-clients"></tbody>
+          </table>
+        </div>
+        <div id="history-bluetooth-panel" class="subpanel history-source-panel" data-source="bluetooth">
+          <h3>Bluetooth Devices</h3>
+          <table class="history-bluetooth-table">
+            <thead><tr><th class="history-bt-col-mac">MAC</th><th class="history-bt-col-identity">Identity</th><th class="history-bt-col-services">Services / UUIDs</th><th class="history-bt-col-model">Model</th><th class="history-bt-col-serial">Serial</th><th class="history-bt-col-firmware">Firmware</th><th class="history-bt-col-pnp">PnP ID</th><th class="history-bt-col-first-seen">First Seen</th><th class="history-bt-col-last-seen">Last Seen</th><th class="history-bt-col-signal">Signal</th><th class="history-bt-col-counts" title="BLE Seen / Updates">BLE Seen/Upd</th><th class="history-bt-col-sessions" title="Sessions">Sess.</th><th class="history-bt-col-action" title="Action">Action</th></tr></thead>
+            <tbody id="history-bluetooth-devices"></tbody>
+          </table>
+        </div>
+        <div id="history-remote-id-panel" class="subpanel history-source-panel" data-source="remote_id">
+          <h3>Remote ID Aircraft</h3>
+          <div class="status-strip muted">Aircraft ID and broadcast positions received by BLE or Wi-Fi monitor. Observer tracks are retained only when enabled in GPSD settings.</div>
+          <table>
+            <thead><tr><th>UAS ID</th><th>Transmitter</th><th>First Seen</th><th>Last Seen</th><th>Latest Position</th><th>Altitude</th><th>Speed / Track</th><th>Broadcasts</th><th>Track Samples</th></tr></thead>
+            <tbody id="history-remote-id-aircraft"></tbody>
+          </table>
+        </div>
+        <div id="history-rtl433-panel" class="subpanel history-source-panel" data-source="rtl433">
+          <h3>RTL-433 Subjects</h3>
+          <table>
+            <thead><tr><th>Subject</th><th>Category</th><th>First Seen</th><th>Last Seen</th><th>Events</th><th>Frequency / Signal</th><th>Latest Fields</th></tr></thead>
+            <tbody id="history-rtl433-subjects"></tbody>
+          </table>
+        </div>
+        <div id="history-adsb-panel" class="subpanel history-source-panel" data-source="adsb">
+          <h3>ADS-B Subjects</h3>
+          <table>
+            <thead><tr><th>Aircraft</th><th>First Seen</th><th>Last Seen</th><th>Position</th><th>Altitude</th><th>Closest</th><th>Speed / Track</th><th>Updates</th></tr></thead>
+            <tbody id="history-adsb-subjects"></tbody>
+          </table>
+        </div>
+        <div id="history-aprsis-panel" class="subpanel history-source-panel" data-source="aprsis">
+          <h3>APRS-IS Subjects</h3>
+          <table>
+            <thead><tr><th>Callsign / Object</th><th>Type</th><th>First Seen</th><th>Last Seen</th><th>Packets</th><th>Position</th><th>Weather / Motion</th><th>Route / Feed</th></tr></thead>
+            <tbody id="history-aprsis-subjects"></tbody>
+          </table>
+        </div>
+        <div id="history-rayhunter-panel" class="subpanel history-source-panel" data-source="rayhunter">
+          <h3>Rayhunter Subjects</h3>
+          <table>
+            <thead><tr><th>Endpoint</th><th>First Seen</th><th>Last Seen</th><th>Warnings</th><th>Events</th><th>Recording</th></tr></thead>
+            <tbody id="history-rayhunter-subjects"></tbody>
+          </table>
+        </div>
+        <div id="history-noaa-panel" class="subpanel history-source-panel" data-source="noaa">
+          <h3>NOAA Subjects</h3>
+          <table>
+            <thead><tr><th>Subject</th><th>Type</th><th>First Seen</th><th>Last Seen</th><th>Severity</th><th>Area</th><th>Timing</th><th>Source</th></tr></thead>
+            <tbody id="history-noaa-subjects"></tbody>
+          </table>
+        </div>
+        <div id="history-usgs-panel" class="subpanel history-source-panel" data-source="usgs">
+          <h3>USGS Subjects</h3>
+          <table>
+            <thead><tr><th>Subject</th><th>Magnitude</th><th>First Seen</th><th>Last Seen</th><th>Event Time</th><th>Location</th><th>Depth / Distance</th><th>Status</th></tr></thead>
+            <tbody id="history-usgs-subjects"></tbody>
+          </table>
+        </div>
+        <div id="history-swpc-panel" class="subpanel history-source-panel" data-source="swpc">
+          <h3>SWPC Subjects</h3>
+          <table>
+            <thead><tr><th>Subject</th><th>Type</th><th>First Seen</th><th>Last Seen</th><th>Event Time</th><th>Level</th><th>Summary</th><th>Source</th></tr></thead>
+            <tbody id="history-swpc-subjects"></tbody>
+          </table>
+        </div>
+        <div id="history-pws-panel" class="subpanel history-source-panel" data-source="pws">
+          <h3>PWS Subjects</h3>
+          <table class="history-pws-subjects-table">
+            <thead><tr><th>Station</th><th>First Seen</th><th>Last Seen</th><th>Sample Time</th><th>Weather</th><th>Wind</th><th>Rain</th><th>Source</th></tr></thead>
+            <tbody id="history-pws-subjects"></tbody>
+          </table>
+        </div>
+        <div id="history-lan-panel" class="subpanel history-source-panel" data-source="lan">
+          <h3>LAN Subjects</h3>
+          <table>
+            <thead><tr><th>Subject</th><th>Type</th><th>First Seen</th><th>Last Seen</th><th>IP / MAC</th><th>Identity</th><th>Interface / State</th><th>Activity</th><th>Action</th></tr></thead>
+            <tbody id="history-lan-subjects"></tbody>
+          </table>
+        </div>
+        </div>
 
+      <div id="history-view-activity" class="history-view" role="tabpanel" aria-labelledby="history-tab-activity" tabindex="0">
+        <div class="panel-head">
+          <h2>Activity</h2>
+        </div>
+        <div id="insights-status" class="status-strip muted" hidden>Waiting for insights</div>
+        <div class="filter-bar">
+          <div class="source-filter" data-subtab-group="insights" aria-label="Insight source filter"></div>
+          <label>View
+            <select id="insights-activity-filter">
+              <option value="all">All recent</option>
+              <option value="important">Important</option>
+              <option value="recent">Recent</option>
+            </select>
+          </label>
+          <label>Severity
+            <select id="insights-severity-filter">
+              <option value="all">All</option>
+              <option value="warning">Warning only</option>
+              <option value="warning_error">Warning + Error</option>
+              <option value="error">Error only</option>
+            </select>
+          </label>
+          <label>Search
+            <input id="insights-search" type="search" placeholder="Filter visible columns">
+          </label>
+        </div>
+        <table id="insights-table" class="system-status-table insights-table">
+          <thead id="insights-head"></thead>
+          <tbody id="insights-list"></tbody>
+        </table>
+        </div>
+
+      <div id="history-view-patterns" class="history-view" role="tabpanel" aria-labelledby="history-tab-patterns" tabindex="0">
+        <div class="panel-head">
+          <h2>Patterns</h2>
+        </div>
+        <div id="reports-status" class="status-strip muted" hidden>Waiting for reports</div>
+        <div class="filter-bar">
+          <div class="source-filter" data-subtab-group="reports" aria-label="Report source filter"></div>
+          <label>Search
+            <input id="reports-search" type="search" placeholder="Filter visible columns">
+          </label>
+        </div>
+        <div id="reports-summary" class="status-strip muted"></div>
+        <div id="reports-pattern-section" class="reports-section">
+          <h3>Cross-Subject Patterns</h3>
+          <div id="reports-pattern-empty" class="status-strip muted"></div>
+          <table class="reports-table">
+            <thead id="reports-pattern-head" class="reports-head"></thead>
+            <tbody id="reports-pattern-list"></tbody>
+          </table>
+        </div>
+        <div id="reports-subject-section" class="reports-section">
+          <h3>Subject Reports</h3>
+          <div id="reports-subject-empty" class="status-strip muted"></div>
+          <table class="reports-table">
+            <thead id="reports-subject-head" class="reports-head"></thead>
+            <tbody id="reports-subject-list"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="history-view-correlations" class="history-view" role="tabpanel" aria-labelledby="history-tab-correlations" tabindex="0">
+        <div class="panel-head"><h2>Correlations</h2></div>
+        <div id="correlations-status" class="status-strip muted" hidden>Correlations have not been loaded</div>
+        <section class="history-correlation-section">
+          <h3>Same identifier</h3>
+          <p class="muted">Exact normalized identifiers recorded by more than one collector. A shared identifier is evidence of a match, not proof that observations came from the same physical device. Results are capped at 1,000 identifier groups.</p>
+          <div id="same-identifier-empty" class="status-strip muted"></div>
+          <table><thead><tr><th>Identifier</th><th>Namespace</th><th>Collectors</th><th>Observations</th><th>First seen</th><th>Last seen</th><th>Evidence</th></tr></thead><tbody id="same-identifier-list"></tbody></table>
+        </section>
+        <section class="history-correlation-section">
+          <h3>Coincident events</h3>
+          <p class="muted">Different collectors reported locations within the selected time and distance thresholds. Accuracy-adjusted distance ranges are shown when both events include accuracy data. Results are capped at 500 event pairs.</p>
+          <div class="filter-bar">
+            <label>Within time
+              <select id="coincident-time-filter"><option value="30">30 seconds</option><option value="120" selected>2 minutes</option><option value="600">10 minutes</option></select>
+            </label>
+            <label>Within distance
+              <select id="coincident-distance-filter"><option value="50">50 m</option><option value="250" selected>250 m</option><option value="1000">1 km</option></select>
+            </label>
+          </div>
+          <div id="coincident-empty" class="status-strip muted"></div>
+          <table><thead><tr><th>Collector A</th><th>Event time</th><th>Collector B</th><th>Event time</th><th>Time apart</th><th>Distance</th><th>Possible range</th><th>Assessment</th><th>Evidence</th></tr></thead><tbody id="coincident-list"></tbody></table>
+        </section>
+      </div>
+
+      <div id="history-view-map" class="history-view" role="tabpanel" aria-labelledby="history-tab-map" tabindex="0">
+        <div class="panel-head"><h2>Map</h2></div>
+        <div id="map-status" class="status-strip muted" hidden>Map has not been loaded</div>
+        <p class="muted">Hover a point for its source and time. Click a point to open its full event evidence; it stays open until you close it. The table below also has evidence links. Stored event and observer coordinates from the selected range. Map tiles are provided by OpenStreetMap; tile requests reveal the map area viewed, while event points are drawn locally in your browser. The all-retained view shows up to 5,000 latest points. <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">Report a map issue</a>.</p>
+        <div class="filter-bar">
+          <label>Locations
+            <select id="map-role-filter"><option value="">All roles</option><option value="reported">Reported positions</option><option value="observer">Observer positions</option></select>
+          </label>
+        </div>
+        <div id="history-map-canvas" class="history-map-canvas" data-tile-url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" role="application" aria-label="Interactive map of stored event locations"></div>
+        <div id="history-map-legend" class="history-map-legend" aria-label="Map collectors"></div>
+        <div id="history-map-empty" class="status-strip muted"></div>
+        <table><thead><tr><th>Collector</th><th>Event type</th><th>Role</th><th>Time</th><th>Coordinates</th><th>Evidence</th></tr></thead><tbody id="history-map-list"></tbody></table>
+      </div>
+
+    </section>
     <section id="tab-skir" class="panel">
       <div class="panel-head" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <h2 style="margin:0;flex:1;min-width:200px">Skannr Intelligence Report (SKIR)</h2>
@@ -98,146 +293,6 @@
         <section id="skir-confidence" class="skir-section"></section>
         <section id="skir-implications" class="skir-section"></section>
         <section id="skir-overview" class="skir-section"></section>
-      </div>
-    </section>
-
-    <section id="tab-reports" class="panel">
-      <div class="panel-head">
-        <h2>Reports</h2>
-        <button id="reports-refresh" class="action-button">Manual Refresh</button>
-      </div>
-      <div id="reports-status" class="status-strip muted">Waiting for reports</div>
-      <div class="filter-bar">
-        <div class="source-filter" data-subtab-group="reports" aria-label="Report source filter"></div>
-        <label>Search
-          <input id="reports-search" type="search" placeholder="Filter visible columns">
-        </label>
-      </div>
-      <div id="reports-summary" class="status-strip muted"></div>
-      <div id="reports-pattern-section" class="reports-section">
-        <h3>Cross-Subject Patterns</h3>
-        <div id="reports-pattern-empty" class="status-strip muted"></div>
-        <table class="reports-table">
-          <thead id="reports-pattern-head" class="reports-head"></thead>
-          <tbody id="reports-pattern-list"></tbody>
-        </table>
-      </div>
-      <div id="reports-subject-section" class="reports-section">
-        <h3>Subject Reports</h3>
-        <div id="reports-subject-empty" class="status-strip muted"></div>
-        <table class="reports-table">
-          <thead id="reports-subject-head" class="reports-head"></thead>
-          <tbody id="reports-subject-list"></tbody>
-        </table>
-      </div>
-    </section>
-
-    <section id="tab-history" class="panel">
-      <div class="panel-head">
-        <h2>Subject History</h2>
-        <button id="history-refresh" class="action-button">Manual Refresh</button>
-      </div>
-      <div id="history-status" class="status-strip muted">Waiting for subject history</div>
-      <div class="filter-bar">
-        <div class="source-filter" data-subtab-group="history" aria-label="Subject history source filter"></div>
-        <label>Search
-          <input id="history-search" type="search" placeholder="Filter visible columns">
-        </label>
-      </div>
-      <div id="history-wifi-panel" class="subpanel history-source-panel" data-source="wifi">
-        <h3>Wi-Fi Access Points</h3>
-        <table>
-          <thead><tr><th>Subject</th><th>Identity</th><th>Vendor</th><th>First Seen</th><th>Last Seen</th><th>Channels / Freq</th><th>Encryption</th><th>Signal</th><th>Seen</th><th>Action</th></tr></thead>
-          <tbody id="history-wifi-aps"></tbody>
-        </table>
-      </div>
-      <div id="history-wifi-monitor-panel" class="subpanel history-source-panel" data-source="wifi_monitor">
-        <h3>Wi-Fi Monitor</h3>
-        <div class="status-strip muted">Monitor-mode AP observations are folded into Wi-Fi Access Points. Client, probe, association, and disconnect activity is shown here.</div>
-        <div id="history-wifi-monitor-empty" class="status-strip muted"></div>
-        <h3>Wi-Fi Clients</h3>
-        <table>
-          <thead><tr><th>Client MAC</th><th>Vendor</th><th>SSIDs</th><th>First Seen</th><th>Last Seen</th><th>Signal</th><th>Probe</th><th>Assoc</th><th>Deauth</th><th>Disassoc</th><th>Action</th></tr></thead>
-          <tbody id="history-wifi-clients"></tbody>
-        </table>
-      </div>
-      <div id="history-bluetooth-panel" class="subpanel history-source-panel" data-source="bluetooth">
-        <h3>Bluetooth Devices</h3>
-        <table class="history-bluetooth-table">
-          <thead><tr><th class="history-bt-col-mac">MAC</th><th class="history-bt-col-identity">Identity</th><th class="history-bt-col-services">Services / UUIDs</th><th class="history-bt-col-model">Model</th><th class="history-bt-col-serial">Serial</th><th class="history-bt-col-firmware">Firmware</th><th class="history-bt-col-pnp">PnP ID</th><th class="history-bt-col-first-seen">First Seen</th><th class="history-bt-col-last-seen">Last Seen</th><th class="history-bt-col-signal">Signal</th><th class="history-bt-col-counts" title="BLE Seen / Updates">BLE Seen/Upd</th><th class="history-bt-col-sessions" title="Sessions">Sess.</th><th class="history-bt-col-action" title="Action">Action</th></tr></thead>
-          <tbody id="history-bluetooth-devices"></tbody>
-        </table>
-      </div>
-      <div id="history-remote-id-panel" class="subpanel history-source-panel" data-source="remote_id">
-        <h3>Remote ID Aircraft</h3>
-        <div class="status-strip muted">Aircraft ID and broadcast positions received by BLE or Wi-Fi monitor. Observer tracks are retained only when enabled in GPSD settings.</div>
-        <table>
-          <thead><tr><th>UAS ID</th><th>Transmitter</th><th>First Seen</th><th>Last Seen</th><th>Latest Position</th><th>Altitude</th><th>Speed / Track</th><th>Broadcasts</th><th>Track Samples</th></tr></thead>
-          <tbody id="history-remote-id-aircraft"></tbody>
-        </table>
-      </div>
-      <div id="history-rtl433-panel" class="subpanel history-source-panel" data-source="rtl433">
-        <h3>RTL-433 Subjects</h3>
-        <table>
-          <thead><tr><th>Subject</th><th>Category</th><th>First Seen</th><th>Last Seen</th><th>Events</th><th>Frequency / Signal</th><th>Latest Fields</th></tr></thead>
-          <tbody id="history-rtl433-subjects"></tbody>
-        </table>
-      </div>
-      <div id="history-adsb-panel" class="subpanel history-source-panel" data-source="adsb">
-        <h3>ADS-B Subjects</h3>
-        <table>
-          <thead><tr><th>Aircraft</th><th>First Seen</th><th>Last Seen</th><th>Position</th><th>Altitude</th><th>Closest</th><th>Speed / Track</th><th>Updates</th></tr></thead>
-          <tbody id="history-adsb-subjects"></tbody>
-        </table>
-      </div>
-      <div id="history-aprsis-panel" class="subpanel history-source-panel" data-source="aprsis">
-        <h3>APRS-IS Subjects</h3>
-        <table>
-          <thead><tr><th>Callsign / Object</th><th>Type</th><th>First Seen</th><th>Last Seen</th><th>Packets</th><th>Position</th><th>Weather / Motion</th><th>Route / Feed</th></tr></thead>
-          <tbody id="history-aprsis-subjects"></tbody>
-        </table>
-      </div>
-      <div id="history-rayhunter-panel" class="subpanel history-source-panel" data-source="rayhunter">
-        <h3>Rayhunter Subjects</h3>
-        <table>
-          <thead><tr><th>Endpoint</th><th>First Seen</th><th>Last Seen</th><th>Warnings</th><th>Events</th><th>Recording</th></tr></thead>
-          <tbody id="history-rayhunter-subjects"></tbody>
-        </table>
-      </div>
-      <div id="history-noaa-panel" class="subpanel history-source-panel" data-source="noaa">
-        <h3>NOAA Subjects</h3>
-        <table>
-          <thead><tr><th>Subject</th><th>Type</th><th>First Seen</th><th>Last Seen</th><th>Severity</th><th>Area</th><th>Timing</th><th>Source</th></tr></thead>
-          <tbody id="history-noaa-subjects"></tbody>
-        </table>
-      </div>
-      <div id="history-usgs-panel" class="subpanel history-source-panel" data-source="usgs">
-        <h3>USGS Subjects</h3>
-        <table>
-          <thead><tr><th>Subject</th><th>Magnitude</th><th>First Seen</th><th>Last Seen</th><th>Event Time</th><th>Location</th><th>Depth / Distance</th><th>Status</th></tr></thead>
-          <tbody id="history-usgs-subjects"></tbody>
-        </table>
-      </div>
-      <div id="history-swpc-panel" class="subpanel history-source-panel" data-source="swpc">
-        <h3>SWPC Subjects</h3>
-        <table>
-          <thead><tr><th>Subject</th><th>Type</th><th>First Seen</th><th>Last Seen</th><th>Event Time</th><th>Level</th><th>Summary</th><th>Source</th></tr></thead>
-          <tbody id="history-swpc-subjects"></tbody>
-        </table>
-      </div>
-      <div id="history-pws-panel" class="subpanel history-source-panel" data-source="pws">
-        <h3>PWS Subjects</h3>
-        <table class="history-pws-subjects-table">
-          <thead><tr><th>Station</th><th>First Seen</th><th>Last Seen</th><th>Sample Time</th><th>Weather</th><th>Wind</th><th>Rain</th><th>Source</th></tr></thead>
-          <tbody id="history-pws-subjects"></tbody>
-        </table>
-      </div>
-      <div id="history-lan-panel" class="subpanel history-source-panel" data-source="lan">
-        <h3>LAN Subjects</h3>
-        <table>
-          <thead><tr><th>Subject</th><th>Type</th><th>First Seen</th><th>Last Seen</th><th>IP / MAC</th><th>Identity</th><th>Interface / State</th><th>Activity</th><th>Action</th></tr></thead>
-          <tbody id="history-lan-subjects"></tbody>
-        </table>
       </div>
     </section>
 
@@ -566,7 +621,8 @@
     </div>
   </div>
 
+  <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/tables.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=history-osm-6"></script>
 </body>
 </html>

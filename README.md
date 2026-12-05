@@ -984,6 +984,20 @@ evidence drilldown, map points, exact identifier matches, and time/location
 coincidence candidates. The existing dashboard also continues to receive its
 established `/derived_views` response shape.
 
+The History Map uses locally bundled Leaflet and OpenStreetMap tiles. The
+browser requests only tiles for the visible map area and draws event markers
+locally. OpenStreetMap receives the tile coordinates and the browser's network
+address, which reveals the approximate area being viewed; event coordinates
+are not included in tile requests. The map shows visible OpenStreetMap
+attribution and does not prefetch tiles. Without internet access, the rest of
+History remains available while the basemap is blank.
+
+The UI groups the history experience in one top-level History area with
+Subjects, Activity, Patterns, Correlations, and Map views. Subjects contains the
+collector/source selection and subject tables; Activity and Patterns show the
+existing Insights and Reports content. Hover over a map point for its source
+and time, or click it to keep its event evidence open in the detail panel.
+
 Exact-identifier results mean the same normalized value was recorded in a
 shared namespace; they do not merge Subjects. Coincidence results identify
 events from different collectors that are close in time and location, retaining

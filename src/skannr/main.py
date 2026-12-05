@@ -932,11 +932,13 @@ def history_v2_subject_evidence():
     )
 
 
+@app.route("/history/v2/evidence", methods=["GET"])
 @app.route("/history/v2/event", methods=["GET"])
 def history_v2_event_evidence():
     """Return one event payload for an explicit map/correlation drilldown."""
+    event_id = request.args.get("id") or request.args.get("event_id")
     return history_v2_response(
-        lambda service: service.event_evidence(request.args.get("event_id"))
+        lambda service: service.event_evidence(event_id)
     )
 
 

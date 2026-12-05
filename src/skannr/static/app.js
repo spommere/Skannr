@@ -57,6 +57,15 @@ let latestHistoryAnalysis = null;
 let latestReports = null;
 let activeReportColumnOptions = {showReasons: true};
 let activeWindow = "default";
+let activeHistoryView = "subjects";
+let historyCorrelationResults = {sameIdentifier: [], coincident: []};
+let historyMapPoints = [];
+let historyLeafletMap = null;
+let historyLeafletPointLayer = null;
+let historyMapNeedsFit = true;
+let historyMapTileErrorShown = false;
+let historyCorrelationQuerySerial = 0;
+let historyMapQuerySerial = 0;
 let findingsHistoryLoaded = false;
 let rtl433ScannerState = {};
 const DERIVED_OPERATION = {
@@ -288,6 +297,356 @@ function showTab(name) {
   if (panel) panel.classList.add("active");
 }
 
+const historyViewButtons = Array.from(document.querySelectorAll("[data-history-view]"));
+historyViewButtons.forEach((button) => {
+  button.addEventListener("click", () => showHistoryView(button.dataset.historyView));
+  button.addEventListener("keydown", (event) => {
+    const current = historyViewButtons.indexOf(button);
+    let next = current;
+    if (event.key === "ArrowRight") next = (current + 1) % historyViewButtons.length;
+    else if (event.key === "ArrowLeft") next = (current - 1 + historyViewButtons.length) % historyViewButtons.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = historyViewButtons.length - 1;
+    else return;
+    event.preventDefault();
+    historyViewButtons[next].focus();
+    showHistoryView(historyViewButtons[next].dataset.historyView);
+  });
+});
+
+function showHistoryView(name) {
+  const statusIds = {
+    subjects: "subjects-status",
+    activity: "insights-status",
+    patterns: "reports-status",
+    correlations: "correlations-status",
+    map: "map-status"
+  };
+  if (!Object.prototype.hasOwnProperty.call(statusIds, name)) return;
+  activeHistoryView = name;
+  document.querySelectorAll("[data-history-view]").forEach((button) => {
+    const selected = button.dataset.historyView === name;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-selected", selected ? "true" : "false");
+    button.tabIndex = selected ? 0 : -1;
+  });
+  document.querySelectorAll(".history-view").forEach((view) => {
+    view.classList.toggle("active", view.id === `history-view-${name}`);
+  });
+  syncHistoryStatus(name);
+  if (name === "correlations") loadHistoryCorrelations();
+  if (name === "map") {
+    loadHistoryMap();
+    window.setTimeout(() => {
+      if (historyLeafletMap) historyLeafletMap.invalidateSize();
+    }, 0);
+  }
+}
+
+function syncHistoryStatus(name) {
+  const source = document.getElementById({
+    subjects: "subjects-status",
+    activity: "insights-status",
+    patterns: "reports-status",
+    correlations: "correlations-status",
+    map: "map-status"
+  }[name]);
+  const target = document.getElementById("history-status");
+  if (!source || !target) return;
+  target.textContent = source.textContent;
+  target.className = source.className;
+}
+
+function setHistoryViewStatus(name, sourceId, text, state) {
+  const source = document.getElementById(sourceId);
+  if (!source) return;
+  source.textContent = text;
+  source.className = `status-strip ${state || "muted"}`;
+  if (activeHistoryView === name) syncHistoryStatus(name);
+}
+
+function historyQueryRange() {
+  const range = historyRangeFilter ? historyRangeFilter.value : "86400";
+  if (range === "all") return {};
+  const seconds = Number(range);
+  const until = Date.now() / 1000;
+  return Number.isFinite(seconds) && seconds > 0
+    ? {since: until - seconds, until}
+    : {};
+}
+
+function historyRangeQueryString() {
+  const params = new URLSearchParams();
+  const range = historyQueryRange();
+  if (range.since !== undefined) params.set("since", String(range.since));
+  if (range.until !== undefined) params.set("until", String(range.until));
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+function formatHistoryEpoch(epoch) {
+  const value = Number(epoch);
+  if (!Number.isFinite(value) || value <= 0) return "—";
+  return new Date(value * 1000).toLocaleString();
+}
+
+function loadHistoryCorrelations() {
+  const serial = ++historyCorrelationQuerySerial;
+  setHistoryViewStatus("correlations", "correlations-status", "Loading correlations…", "warning");
+  const rangeQuery = historyRangeQueryString();
+  const thresholds = new URLSearchParams();
+  thresholds.set("within_seconds", coincidentTimeFilter ? coincidentTimeFilter.value : "120");
+  thresholds.set("within_meters", coincidentDistanceFilter ? coincidentDistanceFilter.value : "250");
+  const coincidentQuery = rangeQuery
+    ? `${rangeQuery}&${thresholds.toString()}`
+    : `?${thresholds.toString()}`;
+  Promise.all([
+    fetchJson(`/history/v2/correlations/same-identifier${rangeQuery}`),
+    fetchJson(`/history/v2/correlations/coincident${coincidentQuery}`)
+  ]).then(([same, coincident]) => {
+    if (serial !== historyCorrelationQuerySerial) return;
+    historyCorrelationResults = {
+      sameIdentifier: Array.isArray(same.correlations) ? same.correlations : [],
+      coincident: Array.isArray(coincident.correlations) ? coincident.correlations : []
+    };
+    renderHistoryCorrelations();
+    setHistoryViewStatus(
+      "correlations",
+      "correlations-status",
+      `${historyCorrelationResults.sameIdentifier.length} shared identifiers; ${historyCorrelationResults.coincident.length} coincident event pairs in the selected range`,
+      "ok"
+    );
+  }).catch((error) => {
+    if (serial !== historyCorrelationQuerySerial) return;
+    setHistoryViewStatus("correlations", "correlations-status", `Correlation query failed: ${error}`, "alert");
+  });
+}
+
+function renderHistoryCorrelations() {
+  const sameRows = historyCorrelationResults.sameIdentifier || [];
+  const sameList = document.getElementById("same-identifier-list");
+  const sameEmpty = document.getElementById("same-identifier-empty");
+  if (sameList) {
+    sameList.innerHTML = sameRows.map((item) => `
+      <tr><td>${escapeHtml(item.value)}</td><td>${escapeHtml(item.namespace)}</td>
+      <td>${escapeHtml((item.collectors || []).join(", "))}</td><td>${escapeHtml(item.observation_count)}</td>
+      <td>${escapeHtml(formatHistoryEpoch(item.first_seen_epoch))}</td><td>${escapeHtml(formatHistoryEpoch(item.last_seen_epoch))}</td>
+      <td><button type="button" class="action-button history-identifier-evidence" data-namespace="${escapeHtml(item.namespace)}" data-value="${escapeHtml(item.value)}">Open evidence</button></td></tr>
+    `).join("");
+    sameList.querySelectorAll(".history-identifier-evidence").forEach((button) => {
+      button.addEventListener("click", () => showIdentifierEvidence(button.dataset.namespace, button.dataset.value));
+    });
+  }
+  if (sameEmpty) sameEmpty.textContent = sameRows.length ? "" : "No cross-collector exact identifier matches in this range.";
+
+  const coincidentRows = historyCorrelationResults.coincident || [];
+  const coincidentList = document.getElementById("coincident-list");
+  const coincidentEmpty = document.getElementById("coincident-empty");
+  if (coincidentList) {
+    coincidentList.innerHTML = coincidentRows.map((item) => {
+      const left = (item.evidence || [])[0] || {};
+      const right = (item.evidence || [])[1] || {};
+      const distance = Number(item.distance_m);
+      const distanceLabel = Number.isFinite(distance) ? `${distance.toLocaleString()} m` : "—";
+      const minimumDistance = Number(item.minimum_possible_distance_m);
+      const maximumDistance = Number(item.maximum_possible_distance_m);
+      const possibleRange = item.distance_assessment === "nominal_distance_only"
+        ? "Not reported"
+        : Number.isFinite(minimumDistance) && Number.isFinite(maximumDistance)
+        ? `${minimumDistance.toLocaleString()}–${maximumDistance.toLocaleString()} m`
+        : "—";
+      return `<tr><td>${escapeHtml(left.collector)}</td><td>${escapeHtml(formatHistoryEpoch(left.timestamp_epoch))}</td>
+        <td>${escapeHtml(right.collector)}</td><td>${escapeHtml(formatHistoryEpoch(right.timestamp_epoch))}</td>
+        <td>${escapeHtml(item.time_delta_seconds)} s</td><td>${escapeHtml(distanceLabel)}</td><td>${escapeHtml(possibleRange)}</td>
+        <td>${escapeHtml(String(item.distance_assessment || "").replace(/_/g, " "))}</td>
+        <td>${historyEventButton(left.event_id, "A")} ${historyEventButton(right.event_id, "B")}</td></tr>`;
+    }).join("");
+    bindHistoryEventButtons(coincidentList);
+  }
+  if (coincidentEmpty) coincidentEmpty.textContent = coincidentRows.length ? "" : "No cross-collector location pairs match these time and distance thresholds.";
+}
+
+function historyEventButton(eventId, label) {
+  if (!eventId) return "—";
+  return `<button type="button" class="action-button history-event-evidence" data-event-id="${escapeHtml(eventId)}">Evidence ${label}</button>`;
+}
+
+function bindHistoryEventButtons(root) {
+  if (!root) return;
+  root.querySelectorAll(".history-event-evidence").forEach((button) => {
+    button.addEventListener("click", () => showEventEvidence(button.dataset.eventId));
+  });
+}
+
+function showIdentifierEvidence(namespace, value) {
+  const params = new URLSearchParams({namespace, value, limit: "100"});
+  const range = historyQueryRange();
+  if (range.since !== undefined) params.set("since", String(range.since));
+  if (range.until !== undefined) params.set("until", String(range.until));
+  fetchJson(`/history/v2/subject?${params.toString()}`)
+    .then((payload) => {
+      const evidence = Array.isArray(payload.evidence) ? payload.evidence : [];
+      const rowsHtml = evidence.map((item) => `<tr><td>${escapeHtml(item.collector)}</td>
+        <td>${escapeHtml(item.type)}</td><td>${escapeHtml(formatHistoryEpoch(item.timestamp_epoch))}</td>
+        <td>${escapeHtml((item.identifier_roles || []).join(", "))}</td><td>${historyEventButton(item.event_id, "Open")}</td></tr>`).join("");
+      showHistoryEvidence(`Identifier evidence: ${namespace} ${value}`,
+        `<p>${evidence.length} source events returned, up to 100.</p><table><thead><tr><th>Collector</th><th>Event type</th><th>Time</th><th>Identifier roles</th><th>Source payload</th></tr></thead><tbody>${rowsHtml}</tbody></table>`);
+      bindHistoryEventButtons(document.getElementById("detail-body"));
+    })
+    .catch((error) => showHistoryEvidence("Identifier evidence unavailable", `<p>${escapeHtml(error)}</p>`));
+}
+
+function showEventEvidence(eventId) {
+  fetchJson(`/history/v2/evidence?id=${encodeURIComponent(eventId)}`)
+    .then((payload) => {
+      const evidence = payload.evidence || {};
+      const source = evidence.event || {};
+      const description = `${evidence.collector || "Unknown collector"} · ${evidence.type || "event"} · ${formatHistoryEpoch(evidence.timestamp_epoch)}`;
+      showHistoryEvidence(`Event ${evidence.event_id || eventId}`, `<p>${escapeHtml(description)}</p><pre>${escapeHtml(JSON.stringify(source, null, 2))}</pre>`);
+    })
+    .catch((error) => showHistoryEvidence("Event evidence unavailable", `<p>${escapeHtml(error)}</p>`));
+}
+
+function showHistoryEvidence(title, contentHtml) {
+  const backdrop = document.getElementById("detail-backdrop");
+  const heading = document.getElementById("detail-title");
+  const kind = document.getElementById("detail-kind");
+  const body = document.getElementById("detail-body");
+  const analyze = document.getElementById("detail-analyze");
+  if (!backdrop || !heading || !kind || !body) return;
+  _llmDetailType = "";
+  _llmDetailKey = "";
+  if (analyze) analyze.style.display = "none";
+  heading.textContent = title;
+  kind.textContent = "SQLite event evidence";
+  body.innerHTML = contentHtml;
+  backdrop.hidden = false;
+}
+
+function loadHistoryMap() {
+  const serial = ++historyMapQuerySerial;
+  setHistoryViewStatus("map", "map-status", "Loading stored locations…", "warning");
+  const params = new URLSearchParams();
+  const range = historyQueryRange();
+  if (range.since !== undefined) params.set("since", String(range.since));
+  if (range.until !== undefined) params.set("until", String(range.until));
+  if (mapRoleFilter && mapRoleFilter.value) params.set("role", mapRoleFilter.value);
+  params.set("limit", "5000");
+  fetchJson(`/history/v2/map?${params.toString()}`)
+    .then((payload) => {
+      if (serial !== historyMapQuerySerial) return;
+      historyMapPoints = Array.isArray(payload.points) ? payload.points : [];
+      renderHistoryMap();
+      setHistoryViewStatus("map", "map-status", `${historyMapPoints.length} stored location points`, "ok");
+    })
+    .catch((error) => {
+      if (serial !== historyMapQuerySerial) return;
+      setHistoryViewStatus("map", "map-status", `Map query failed: ${error}`, "alert");
+    });
+}
+
+function renderHistoryMap() {
+  const points = (historyMapPoints || []).filter((item) =>
+    Number.isFinite(Number(item.latitude)) && Number.isFinite(Number(item.longitude))
+  );
+  const canvas = document.getElementById("history-map-canvas");
+  const legend = document.getElementById("history-map-legend");
+  const empty = document.getElementById("history-map-empty");
+  const list = document.getElementById("history-map-list");
+  if (!canvas || !list) return;
+  if (!window.L) {
+    if (empty) empty.textContent = "The map library did not load. Reload Skannr to try again.";
+    return;
+  }
+  if (!historyLeafletMap) {
+    historyLeafletMap = L.map(canvas, {
+      preferCanvas: true,
+      minZoom: 2,
+      maxZoom: 19,
+      worldCopyJump: true
+    }).setView([0, 0], 2);
+    const tileUrl = canvas.dataset.tileUrl || "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+    L.tileLayer(tileUrl, {
+      minZoom: 2,
+      maxZoom: 19,
+      maxNativeZoom: 19,
+      updateWhenIdle: true,
+      keepBuffer: 2,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+    }).on("tileerror", () => {
+      if (historyMapTileErrorShown) return;
+      historyMapTileErrorShown = true;
+      setHistoryViewStatus("map", "map-status", "OpenStreetMap tiles could not be loaded; event points remain available.", "warning");
+    }).addTo(historyLeafletMap);
+    historyLeafletPointLayer = L.featureGroup().addTo(historyLeafletMap);
+  }
+  historyLeafletPointLayer.clearLayers();
+  if (!points.length) {
+    if (legend) legend.innerHTML = "";
+    list.innerHTML = "";
+    if (empty) empty.textContent = "No stored coordinates in this range.";
+    historyLeafletMap.setView([0, 0], 2);
+    historyMapNeedsFit = false;
+    return;
+  }
+  if (empty) empty.textContent = "";
+  const renderer = L.canvas({padding: 0.25});
+  points.forEach((item) => {
+    const color = historyMapCollectorColor(item.collector);
+    const marker = L.circleMarker([Number(item.latitude), Number(item.longitude)], {
+      renderer,
+      radius: item.role === "observer" ? 5 : 7,
+      color,
+      weight: 1,
+      fillColor: color,
+      fillOpacity: 0.78
+    });
+    marker.bindTooltip(historyMapTooltip(item), {
+      direction: "top",
+      sticky: true,
+      opacity: 0.95
+    });
+    if (item.event_id) marker.on("click", () => showEventEvidence(item.event_id));
+    marker.addTo(historyLeafletPointLayer);
+  });
+  if (historyMapNeedsFit) {
+    const bounds = historyLeafletPointLayer.getBounds();
+    if (bounds.isValid()) historyLeafletMap.fitBounds(bounds.pad(0.1), {maxZoom: 15});
+    historyMapNeedsFit = false;
+  }
+  window.setTimeout(() => historyLeafletMap && historyLeafletMap.invalidateSize(), 0);
+  if (legend) {
+    const collectorCounts = new Map();
+    points.forEach((item) => {
+      const name = String(item.collector || "unknown");
+      collectorCounts.set(name, (collectorCounts.get(name) || 0) + 1);
+    });
+    legend.innerHTML = Array.from(collectorCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([name, count]) => `<span class="history-map-legend-item"><span class="history-map-legend-swatch" style="background:${historyMapCollectorColor(name)}"></span>${escapeHtml(name)} (${count})</span>`).join("");
+  }
+  list.innerHTML = points.slice(0, 200).map((item) => `<tr><td>${escapeHtml(item.collector)}</td><td>${escapeHtml(item.type)}</td><td>${escapeHtml(item.role)}</td><td>${escapeHtml(formatHistoryEpoch(item.timestamp_epoch))}</td><td>${Number(item.latitude).toFixed(5)}, ${Number(item.longitude).toFixed(5)}</td><td>${historyEventButton(item.event_id, "Open")}</td></tr>`).join("");
+  bindHistoryEventButtons(list);
+}
+
+function historyMapCollectorColor(collector) {
+  const palette = ["#1877c9", "#d54b45", "#20946b", "#8958b2", "#c48113", "#218c9d"];
+  const value = String(collector || "");
+  let hash = 0;
+  for (let index = 0; index < value.length; index += 1) hash = (hash * 31 + value.charCodeAt(index)) >>> 0;
+  return palette[hash % palette.length];
+}
+
+function historyMapTooltip(item) {
+  const content = document.createElement("div");
+  const heading = document.createElement("strong");
+  heading.textContent = `${item.collector || "Unknown collector"} · ${item.type || "event"}`;
+  content.appendChild(heading);
+  const details = document.createElement("div");
+  details.textContent = `${item.role || "location"} · ${formatHistoryEpoch(item.timestamp_epoch)} · ${Number(item.latitude).toFixed(5)}, ${Number(item.longitude).toFixed(5)}`;
+  content.appendChild(details);
+  return content;
+}
+
 const viewWindowFilter = document.getElementById("view-window-filter");
 if (viewWindowFilter) {
   activeWindow = viewWindowFilter.value || "default";
@@ -299,6 +658,26 @@ if (viewWindowFilter) {
     refreshDerivedViews("view");
   });
 }
+
+const historyRangeFilter = document.getElementById("history-range-filter");
+if (historyRangeFilter) {
+  historyRangeFilter.addEventListener("change", () => {
+    if (activeHistoryView === "correlations") loadHistoryCorrelations();
+    if (activeHistoryView === "map") {
+      historyMapNeedsFit = true;
+      loadHistoryMap();
+    }
+  });
+}
+const mapRoleFilter = document.getElementById("map-role-filter");
+if (mapRoleFilter) mapRoleFilter.addEventListener("change", () => {
+  historyMapNeedsFit = true;
+  loadHistoryMap();
+});
+const coincidentTimeFilter = document.getElementById("coincident-time-filter");
+const coincidentDistanceFilter = document.getElementById("coincident-distance-filter");
+if (coincidentTimeFilter) coincidentTimeFilter.addEventListener("change", loadHistoryCorrelations);
+if (coincidentDistanceFilter) coincidentDistanceFilter.addEventListener("change", loadHistoryCorrelations);
 const insightsSeverityFilter = document.getElementById("insights-severity-filter");
 if (insightsSeverityFilter) {
   insightsSeverityFilter.addEventListener("change", renderInsights);
@@ -404,7 +783,14 @@ document.querySelectorAll("[data-bluetooth-subtab]").forEach((button) => {
 });
 const historyRefreshButton = document.getElementById("history-refresh");
 if (historyRefreshButton) {
-  historyRefreshButton.addEventListener("click", () => refreshDerivedViews("manual"));
+  historyRefreshButton.addEventListener("click", () => {
+    refreshDerivedViews("manual");
+    if (activeHistoryView === "correlations") loadHistoryCorrelations();
+    if (activeHistoryView === "map") {
+      historyMapNeedsFit = true;
+      loadHistoryMap();
+    }
+  });
 }
 const historySearch = document.getElementById("history-search");
 if (historySearch) {
@@ -1895,7 +2281,7 @@ function derivedStatusSnapshot() {
   return {
     insights: statusText("insights-status"),
     reports: statusText("reports-status"),
-    history: statusText("history-status"),
+    history: statusText("subjects-status"),
     operation: derivedCoordinator.operation,
     refresh_mode: derivedCoordinator.refreshMode || "",
     load_window: derivedCoordinator.loadWindow || ""
@@ -2289,17 +2675,11 @@ function renderFindingsHistory(summary) {
 }
 
 function setInsightsStatus(text, state) {
-  const status = document.getElementById("insights-status");
-  if (!status) return;
-  status.textContent = text;
-  status.className = `status-strip ${state || "muted"}`;
+  setHistoryViewStatus("activity", "insights-status", text, state);
 }
 
 function setReportsStatus(text, state) {
-  const status = document.getElementById("reports-status");
-  if (!status) return;
-  status.textContent = text;
-  status.className = `status-strip ${state || "muted"}`;
+  setHistoryViewStatus("patterns", "reports-status", text, state);
 }
 
 function updateDerivedStatusLines() {
@@ -7317,10 +7697,7 @@ function strongestSignalText(items) {
 }
 
 function setHistoryStatus(text, state) {
-  const status = document.getElementById("history-status");
-  if (!status) return;
-  status.textContent = text;
-  status.className = `status-strip ${state || "muted"}`;
+  setHistoryViewStatus("subjects", "subjects-status", text, state);
 }
 
 function ssidList(ssids, randomized) {

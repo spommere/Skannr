@@ -60,8 +60,10 @@ identifier matches, and time/location coincidence candidates. Matching
 identifiers are not automatically merged into one Subject. Coincidence
 candidates report time and distance evidence with the source location roles and
 reported accuracy; they do not establish identity and do not require an LLM.
-The bundled UI continues to receive bounded backend responses and does not
-connect to SQLite directly. SKIR remains available.
+The bundled UI groups these features into History views for Subjects, Activity,
+Patterns, Correlations, and Map. It receives bounded backend responses and does
+not connect to SQLite directly. Map points open event evidence in a persistent
+detail panel; SKIR remains available separately.
 
 The resumable importer is available for moving retained JSONL records and
 supported operator documents into SQLite:

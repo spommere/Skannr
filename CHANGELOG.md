@@ -9,6 +9,19 @@ pre-1.0:
 - `0.4.x`: SQLite persistence, queryable history, and storage migrations
 - `1.0.0`: stable operator-facing behavior and config/log compatibility
 
+## 0.4.1 - 2026-12-04
+
+- **History workspace.** Grouped Subjects, Activity, Patterns, Correlations,
+  and Map under one top-level History area. Activity and Patterns present the
+  existing Insights and Reports content within History; SKIR remains separate.
+- **History map and evidence.** Added an OpenStreetMap basemap, hover details
+  for map points, and click-to-open persistent event evidence. Table evidence
+  links remain available. The browser fetches only visible map tiles; event
+  coordinates are not sent with tile requests.
+- **Evidence fetch compatibility.** The UI now requests event payloads through
+  `/history/v2/evidence?id=...`; the earlier `/history/v2/event?event_id=...`
+  endpoint remains available as an alias.
+
 ## 0.4.0 - 2026-12-04
 
 - **SQLite persistence.** SQLite is now the default local store for all

@@ -274,6 +274,92 @@ button:not(.detail-link).button-clicked {
   }
 }
 
+.history-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.history-view-tab {
+  border: 1px solid transparent;
+  border-bottom: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 8px 12px;
+  border-radius: 5px 5px 0 0;
+  cursor: pointer;
+}
+
+.history-view-tab.active {
+  background: #f7f9fa;
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.history-view {
+  display: none;
+}
+
+.history-view.active {
+  display: block;
+}
+
+.history-correlation-section {
+  margin: 20px 0 28px;
+}
+
+.history-correlation-section > p {
+  max-width: 1000px;
+}
+
+.history-correlation-section table,
+#history-view-map table {
+  min-width: 760px;
+}
+
+.history-map-canvas {
+  width: 100%;
+  height: clamp(360px, 65vh, 720px);
+  margin: 12px 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #e9eef0;
+  z-index: 0;
+}
+
+.history-map-canvas .leaflet-control-attribution {
+  font-size: 11px;
+}
+
+.history-map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 8px 0 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.history-map-legend:empty {
+  display: none;
+}
+
+.history-map-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.history-map-legend-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
 .subtabs {
   display: flex;
   flex-wrap: wrap;
@@ -331,6 +417,11 @@ main {
   align-items: start;
 }
 
+.panel-head.history-head {
+  grid-template-columns: 1fr auto auto;
+  align-items: end;
+}
+
 .control-bar {
   display: grid;
   grid-template-columns: repeat(5, minmax(120px, 1fr));
@@ -339,7 +430,8 @@ main {
 }
 
 .control-bar label,
-.filter-bar label {
+.filter-bar label,
+.panel-head label {
   display: grid;
   gap: 4px;
   color: var(--muted);
@@ -362,7 +454,8 @@ main {
 
 .control-bar input,
 .filter-bar input,
-.filter-bar select {
+.filter-bar select,
+.panel-head select {
   min-height: 34px;
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -1380,6 +1473,10 @@ td button {
   .split,
   .panel-head,
   .control-bar {
+    grid-template-columns: 1fr;
+  }
+
+  .panel-head.history-head {
     grid-template-columns: 1fr;
   }
 

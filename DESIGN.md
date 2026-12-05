@@ -1,6 +1,6 @@
 # Skannr Design Document
 
-Version: 0.4.0, 2026-12-04
+Version: 0.4.1, 2026-12-04
 
 ## 1. Overview
 
@@ -29,9 +29,12 @@ The current implementation focuses on:
   and compatibility summaries derived from locally stored observations
 
 Skannr uses Flask, a local browser UI, and a SQLite database by default. It
-requires no message broker or external web assets. Filesystem JSONL remains an
-optional persistence backend. Internet access is only needed for collectors
-that explicitly depend on it, such as APRS-IS, NOAA, USGS, SWPC, and PWS.
+requires no message broker or CDN-hosted application assets. The History Map
+loads visible OpenStreetMap raster tiles in the browser when internet access is
+available; map markers are rendered locally and no tile prefetch is performed.
+Filesystem JSONL remains an optional persistence backend. Internet access is
+also used by collectors that explicitly depend on it, such as APRS-IS, NOAA,
+USGS, SWPC, and PWS.
 
 ## 2. Goals And Non-Goals
 
@@ -1697,13 +1700,17 @@ The UI is a single static page served from `src/skannr/static/index.html`. Most
 dashboard behavior lives in `src/skannr/static/app.js`; reusable table
 schemas/rendering live in `src/skannr/static/tables.js`.
 
-SQLite persistence preserves the current browser interface and API contract.
-The bundled UI retains its existing navigation, source filters, hyperlinks,
-detail actions, and table layouts. Its bounded derived-view responses are built
+History is one top-level area with Subjects, Activity, Patterns, Correlations,
+and Map views. Collector selection stays with Subjects. Activity and Patterns
+present the existing Insights and Reports results within History; SKIR remains
+a separate top-level report. The bounded responses are built by the backend
 from SQLite-backed History data; browser code does not read raw database rows.
-The older Insights and Reports presentations remain compatibility views while
-History is the underlying collector-neutral query and evidence layer. SKIR
-remains available as an optional separate report.
+
+History Map uses locally bundled Leaflet and OpenStreetMap tiles. It displays a
+brief source/time tooltip on hover and opens a persistent event-evidence panel
+when a point is clicked. The event table also provides evidence links. The
+browser requests only visible basemap tiles; event coordinates are rendered
+locally and are not sent to OpenStreetMap.
 
 Bluetooth collectors are grouped under a single Bluetooth source group. Wi-Fi
 Scan and Wi-Fi Monitor remain separate sources because one is managed scanning
