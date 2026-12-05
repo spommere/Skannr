@@ -624,7 +624,7 @@ function renderHistoryMap() {
     legend.innerHTML = Array.from(collectorCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]))
       .map(([name, count]) => `<span class="history-map-legend-item"><span class="history-map-legend-swatch" style="background:${historyMapCollectorColor(name)}"></span>${escapeHtml(name)} (${count})</span>`).join("");
   }
-  list.innerHTML = points.slice(0, 200).map((item) => `<tr><td>${escapeHtml(item.collector)}</td><td>${escapeHtml(item.type)}</td><td>${escapeHtml(item.role)}</td><td>${escapeHtml(formatHistoryEpoch(item.timestamp_epoch))}</td><td>${Number(item.latitude).toFixed(5)}, ${Number(item.longitude).toFixed(5)}</td><td>${historyEventButton(item.event_id, "Open")}</td></tr>`).join("");
+  list.innerHTML = points.slice(0, 200).map((item) => `<tr><td>${escapeHtml(item.collector)}</td><td>${escapeHtml(item.type)}</td><td class="history-map-details">${escapeHtml(item.summary || "No additional event details recorded.")}</td><td>${escapeHtml(item.role)}</td><td>${escapeHtml(formatHistoryEpoch(item.timestamp_epoch))}</td><td>${Number(item.latitude).toFixed(5)}, ${Number(item.longitude).toFixed(5)}</td><td>${historyEventButton(item.event_id, "Open")}</td></tr>`).join("");
   bindHistoryEventButtons(list);
 }
 

@@ -319,6 +319,13 @@ button:not(.detail-link).button-clicked {
   min-width: 760px;
 }
 
+#history-view-map td.history-map-details {
+  min-width: 24rem;
+  max-width: 42rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .history-map-canvas {
   width: 100%;
   height: clamp(360px, 65vh, 720px);

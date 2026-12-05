@@ -952,6 +952,7 @@ def history_v2_map_points():
                 until=request.args.get("until"),
                 roles=request.args.get("role"),
                 limit=request.args.get("limit", 5000),
+                include_summaries=True,
             )
         }
     )

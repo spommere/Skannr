@@ -920,6 +920,39 @@ class SQLitePersistence(BasePersistence):
             "event": event,
         }
 
+    def query_event_payloads(self, event_ids):
+        """Return a bounded mapping of event IDs to decoded payloads."""
+        ids = []
+        for event_id in event_ids or ():
+            try:
+                value = int(event_id)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= value <= 2**63 - 1 and value not in ids:
+                ids.append(value)
+            if len(ids) >= 200:
+                break
+        if not ids:
+            return {}
+        placeholders = ", ".join("?" for _ in ids)
+        connection = self.connect()
+        try:
+            rows = connection.execute(
+                "SELECT event_id, event_json FROM events WHERE event_id IN ({})".format(
+                    placeholders
+                ),
+                ids,
+            ).fetchall()
+        finally:
+            connection.close()
+        payloads = {}
+        for row in rows:
+            try:
+                payloads[int(row["event_id"])] = json.loads(row["event_json"])
+            except (TypeError, ValueError):
+                continue
+        return payloads
+
     def query_location_evidence(
         self, since=None, until=None, roles=None, limit=5000
     ):

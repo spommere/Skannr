@@ -16,7 +16,8 @@ pre-1.0:
   existing Insights and Reports content within History; SKIR remains separate.
 - **History map and evidence.** Added an OpenStreetMap basemap, hover details
   for map points, and click-to-open persistent event evidence. Table evidence
-  links remain available. The browser fetches only visible map tiles; event
+  links remain available, and the table now includes concise descriptions from
+  stored event payloads. The browser fetches only visible map tiles; event
   coordinates are not sent with tile requests.
 - **Evidence fetch compatibility.** The UI now requests event payloads through
   `/history/v2/evidence?id=...`; the earlier `/history/v2/event?event_id=...`

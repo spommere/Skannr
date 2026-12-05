@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Skannr</title>
-  <link rel="stylesheet" href="/static/style.css?v=history-osm-6">
+  <link rel="stylesheet" href="/static/style.css?v=history-osm-7">
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
 </head>
 <body>
@@ -263,7 +263,7 @@
       <div id="history-view-map" class="history-view" role="tabpanel" aria-labelledby="history-tab-map" tabindex="0">
         <div class="panel-head"><h2>Map</h2></div>
         <div id="map-status" class="status-strip muted" hidden>Map has not been loaded</div>
-        <p class="muted">Hover a point for its source and time. Click a point to open its full event evidence; it stays open until you close it. The table below also has evidence links. Stored event and observer coordinates from the selected range. Map tiles are provided by OpenStreetMap; tile requests reveal the map area viewed, while event points are drawn locally in your browser. The all-retained view shows up to 5,000 latest points. <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">Report a map issue</a>.</p>
+        <p class="muted">Hover a point for its source and time. The table includes a short event description; click a point or Evidence link to open the full event. Stored event and observer coordinates from the selected range. Map tiles are provided by OpenStreetMap; tile requests reveal the map area viewed, while event points are drawn locally in your browser. The all-retained view shows up to 5,000 latest points. <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">Report a map issue</a>.</p>
         <div class="filter-bar">
           <label>Locations
             <select id="map-role-filter"><option value="">All roles</option><option value="reported">Reported positions</option><option value="observer">Observer positions</option></select>
@@ -272,7 +272,7 @@
         <div id="history-map-canvas" class="history-map-canvas" data-tile-url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" role="application" aria-label="Interactive map of stored event locations"></div>
         <div id="history-map-legend" class="history-map-legend" aria-label="Map collectors"></div>
         <div id="history-map-empty" class="status-strip muted"></div>
-        <table><thead><tr><th>Collector</th><th>Event type</th><th>Role</th><th>Time</th><th>Coordinates</th><th>Evidence</th></tr></thead><tbody id="history-map-list"></tbody></table>
+        <table><thead><tr><th>Collector</th><th>Event type</th><th>Event details</th><th>Role</th><th>Time</th><th>Coordinates</th><th>Evidence</th></tr></thead><tbody id="history-map-list"></tbody></table>
       </div>
 
     </section>
@@ -623,6 +623,6 @@
 
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/tables.js"></script>
-  <script src="/static/app.js?v=history-osm-6"></script>
+  <script src="/static/app.js?v=history-osm-7"></script>
 </body>
 </html>

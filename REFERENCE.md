@@ -63,7 +63,8 @@ reported accuracy; they do not establish identity and do not require an LLM.
 The bundled UI groups these features into History views for Subjects, Activity,
 Patterns, Correlations, and Map. It receives bounded backend responses and does
 not connect to SQLite directly. Map points open event evidence in a persistent
-detail panel; SKIR remains available separately.
+detail panel, and map table rows include concise descriptions from stored event
+payloads; SKIR remains available separately.
 
 The resumable importer is available for moving retained JSONL records and
 supported operator documents into SQLite:

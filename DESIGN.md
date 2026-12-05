@@ -1709,7 +1709,8 @@ from SQLite-backed History data; browser code does not read raw database rows.
 History Map uses locally bundled Leaflet and OpenStreetMap tiles. It displays a
 brief source/time tooltip on hover and opens a persistent event-evidence panel
 when a point is clicked. The event table also provides evidence links. The
-browser requests only visible basemap tiles; event coordinates are rendered
+table includes a concise description derived from each stored event payload.
+The browser requests only visible basemap tiles; event coordinates are rendered
 locally and are not sent to OpenStreetMap.
 
 Bluetooth collectors are grouped under a single Bluetooth source group. Wi-Fi

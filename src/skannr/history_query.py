@@ -318,7 +318,14 @@ class HistoryQueryService:
             raise HistoryQueryError("event was not found or has expired")
         return {"evidence": record}
 
-    def map_points(self, since=None, until=None, roles=None, limit=5000):
+    def map_points(
+        self,
+        since=None,
+        until=None,
+        roles=None,
+        limit=5000,
+        include_summaries=False,
+    ):
         """Return compact map points while retaining coordinate roles."""
         since, until = validate_range(since, until)
         if roles is None:
@@ -335,9 +342,17 @@ class HistoryQueryService:
             roles=role_list,
             limit=bounded_int(limit, 5000, 1, 10000),
         )
-        return [
-            {
-                "event_id": row["event_id"],
+        event_payloads = {}
+        if include_summaries and rows:
+            event_payloads = self.persistence.query_event_payloads(
+                row["event_id"] for row in rows[:200]
+            )
+        points = []
+        for row in rows:
+            event_id = int(row["event_id"])
+            event = event_payloads.get(event_id) or {}
+            point = {
+                "event_id": event_id,
                 "collector": row["collector"],
                 "type": row["event_type"],
                 "role": row["role"],
@@ -346,8 +361,18 @@ class HistoryQueryService:
                 "accuracy_m": row["accuracy_m"],
                 "timestamp_epoch": row["timestamp_epoch"],
             }
-            for row in rows
-        ]
+            if include_summaries and len(points) < 200:
+                description = describe_event(
+                    event, include_position=False
+                )
+                event_type = str(row["event_type"] or "Observation")
+                point["summary"] = (
+                    "No additional event details recorded."
+                    if description == event_type
+                    else description
+                )
+            points.append(point)
+        return points
 
     def same_identifier(self, since=None, until=None, limit=1000):
         """Find exact identifier values recorded by multiple collectors."""
@@ -496,7 +521,7 @@ def bounded_int(value, default, minimum, maximum):
     return max(minimum, min(integer, maximum))
 
 
-def describe_event(event):
+def describe_event(event, include_position=True):
     """Create a short operator-facing description from an event payload."""
     if not isinstance(event, dict):
         return ""
@@ -508,28 +533,49 @@ def describe_event(event):
         data,
         (
             "summary",
+            "weather_summary",
+            "description",
             "reason",
             "title",
             "findmy_label",
-            "name",
-            "ssid",
+            "message",
+        ),
+    )
+    identity = first_text(
+        data,
+        (
+            "place",
             "callsign",
+            "ssid",
             "icao",
             "uas_id",
             "hostname",
+            "name",
             "model",
             "subject",
+            "bssid",
+            "mac",
         ),
     )
+    if identity:
+        parts.append(identity)
     if headline:
-        parts.append(headline)
+        if headline.lower() != identity.lower():
+            parts.append(headline)
+    elif not identity:
+        fallback = first_text(data, ("findmy_label", "model", "manufacturer", "vendor"))
+        if fallback:
+            parts.append(fallback)
+    comment = first_text(data, ("comment", "remarks", "message"))
+    if comment and not any(comment.lower() in part.lower() for part in parts):
+        parts.append(comment)
     device_class = first_text(
         data, ("findmy_device_class", "device_class", "device_type", "classification")
     )
     if device_class and device_class.lower() not in headline.lower():
         parts.append(device_class.replace("_", " ").title())
     vendor = first_text(data, ("manufacturer", "vendor"))
-    if vendor and vendor.lower() not in headline.lower():
+    if vendor and not any(vendor.lower() in part.lower() for part in parts):
         parts.append(vendor)
     rssi = first_text(data, ("rssi",))
     if rssi:
@@ -544,9 +590,66 @@ def describe_event(event):
     if channel:
         label = "Frequency" if "frequency" in data else "Channel"
         parts.append("{} {}".format(label, channel))
+    if not first_text(data, ("weather_summary",)):
+        temperature_f = first_text(data, ("temperature_f",))
+        temperature_c = first_text(data, ("temperature_c",))
+        if temperature_f:
+            parts.append("{} F".format(temperature_f))
+        elif temperature_c:
+            parts.append("{} C".format(temperature_c))
+        wind = first_text(data, ("wind_speed_mph", "wind_speed_mps"))
+        if wind:
+            unit = "mph" if "wind_speed_mph" in data else "m/s"
+            parts.append("Wind {} {}".format(wind, unit))
+        humidity = first_text(data, ("humidity_percent",))
+        if humidity:
+            parts.append("Humidity {}%".format(humidity))
+        wind_direction = first_text(data, ("wind_direction_deg",))
+        if wind_direction:
+            parts.append("Wind direction {} deg".format(wind_direction))
+        pressure = first_text(data, ("pressure_hpa",))
+        if pressure:
+            parts.append("Pressure {} hPa".format(pressure))
+        rain_rate = first_text(data, ("rain_1h_in",))
+        if rain_rate:
+            parts.append("1h rain {} in".format(rain_rate))
+        rain_daily = first_text(data, ("rain_24h_in", "rain_since_midnight_in"))
+        if rain_daily:
+            parts.append("24h rain {} in".format(rain_daily))
+        altitude = first_text(data, ("altitude_ft", "altitude_m", "altitude"))
+        if altitude:
+            unit = "ft" if "altitude_ft" in data else "m"
+            parts.append("Altitude {} {}".format(altitude, unit))
+        speed = first_text(data, ("speed_kmh", "speed_mph", "speed_knots"))
+        if speed:
+            unit = (
+                "km/h" if "speed_kmh" in data else
+                "mph" if "speed_mph" in data else "kn"
+            )
+            parts.append("Speed {} {}".format(speed, unit))
+        magnitude = first_text(data, ("magnitude", "mag"))
+        if magnitude:
+            try:
+                magnitude = "{:.1f}".format(float(magnitude))
+            except (TypeError, ValueError):
+                pass
+            parts.append("Magnitude {}".format(magnitude))
+        depth = first_text(data, ("depth_km",))
+        if depth:
+            parts.append("Depth {} km".format(depth))
+        alert = first_text(data, ("alert", "alert_color"))
+        if alert:
+            parts.append("Alert {}".format(alert))
+        tsunami = first_text(data, ("tsunami",))
+        if tsunami:
+            parts.append(
+                "Tsunami flag {}".format(
+                    "yes" if tsunami.lower() in ("1", "true", "yes") else "no"
+                )
+            )
     latitude = first_text(data, ("latitude", "lat"))
     longitude = first_text(data, ("longitude", "lon", "lng"))
-    if latitude and longitude:
+    if include_position and latitude and longitude:
         parts.append("Position {}, {}".format(latitude, longitude))
     status = first_text(data, ("status", "state", "event_name"))
     if status and status.lower() not in headline.lower():
