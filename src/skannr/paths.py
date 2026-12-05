@@ -42,7 +42,7 @@ CONFIG_COLLECTORS_DIR = os.path.join(CONFIG_DIR, "collectors")
 # Pre-0.3.5 location — used only for one-time migration on startup.
 OLD_CONFIG_DIR = os.path.join(PROJECT_ROOT, "config")
 
-RUNTIME_DIR = os.path.join(PROJECT_ROOT, "runtime")
+RUNTIME_DIR = os.path.join(CONFIG_DIR, "runtime")
 RUNTIME_LOG_DIR = os.path.join(RUNTIME_DIR, "logs")
 
 DATA_DIR = os.path.join(PACKAGE_DIR, "data")

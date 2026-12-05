@@ -201,6 +201,60 @@ class FindingsEngine:
                 "vendor_name": client.get("vendor_name") or "",
             }
 
+        bluetooth = (
+            (history or {}).get("ble")
+            or (history or {}).get("bluetooth")
+            or {}
+        )
+        for device in bluetooth.get("devices") or []:
+            members = device.get("group_members") or []
+            candidates = (
+                members
+                if device.get("grouped_randomized") and members
+                else [device]
+            )
+            for candidate in candidates:
+                mac = candidate.get("mac")
+                if (
+                    not mac
+                    or str(mac).startswith("randomized:")
+                    or mac in self.ble_devices
+                ):
+                    continue
+                names = candidate.get("names") or device.get("names") or []
+                name = candidate.get("name") or (names[0] if names else "")
+                last_seen = candidate.get("last_seen") or device.get("last_seen") or ""
+                last_seen_epoch = (
+                    candidate.get("last_seen_epoch")
+                    or device.get("last_seen_epoch")
+                    or self._to_epoch(last_seen)
+                    or 0
+                )
+                self.ble_devices[mac] = {
+                    "active": False,
+                    "last_seen": last_seen,
+                    "last_seen_epoch": last_seen_epoch,
+                    "name": name,
+                    "rssi": (
+                        candidate.get("signal_latest")
+                        if candidate.get("signal_latest") is not None
+                        else (
+                            device.get("signal_latest")
+                            if device.get("signal_latest") is not None
+                            else device.get("signal_max")
+                        )
+                    ),
+                    "manufacturer": device.get("manufacturer") or "",
+                    "service_uuids": candidate.get("service_uuids")
+                    or device.get("service_uuids")
+                    or [],
+                    "findmy_accessory": bool(device.get("findmy_accessory")),
+                    "findmy_label": device.get("findmy_label") or "",
+                    "findmy_payload_type": device.get("findmy_payload_type") or "",
+                    "findmy_status": device.get("findmy_status") or "",
+                    "findmy_hint": device.get("findmy_hint") or "",
+                }
+
     def process(self, event, emit=True):
         """Process one event and return zero or more new findings."""
         if not self.enabled:

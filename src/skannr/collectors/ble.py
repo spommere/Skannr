@@ -189,6 +189,16 @@ class BLECollector(BaseCollector):
         self.warning = "No usable Bluetooth adapter found."
         return False
 
+    def history_sightings_enabled(self):
+        """Enable per-window observations only for the SQLite History path."""
+        global_config = self.config.get("_global_config") or {}
+        persistence = global_config.get("persistence") or {}
+        sqlite_config = persistence.get("sqlite") or {}
+        return (
+            persistence.get("backend") == "sqlite"
+            and bool(sqlite_config.get("ble_sightings_enabled", True))
+        )
+
     def _mac_allows_adapter(self, adapter):
         """Return True when *adapter* matches the optional ``mac`` config key.
 
@@ -243,6 +253,7 @@ class BLECollector(BaseCollector):
         consecutive_in_progress = 0
         empty_scan_windows = 0
         last_bluez_warmup = 0
+        scan_window = 0
 
         while self._running:
             now = asyncio.get_running_loop().time()
@@ -288,6 +299,7 @@ class BLECollector(BaseCollector):
                 continue
 
             consecutive_in_progress = 0
+            scan_window += 1
             if devices:
                 empty_scan_windows = 0
             else:
@@ -337,6 +349,18 @@ class BLECollector(BaseCollector):
                     # advertisements or scan responses. Send the full displayed
                     # payload so the UI can fill blanks after the first sighting.
                     await self.emit("device_updated", payload)
+
+                if self.history_sightings_enabled():
+                    # Keep scan-window samples out of the live event stream.
+                    sample = dict(payload)
+                    sample["scan_window"] = scan_window
+                    sample["service_data_hex"] = self.service_data_hex(
+                        advertisement
+                    )
+                    tx_power = getattr(advertisement, "tx_power", None)
+                    if tx_power is not None:
+                        sample["tx_power"] = tx_power
+                    await self.emit("device_sighting", sample)
 
             # Expire stale devices locally; bleak discovery returns only the
             # devices seen in the current scan window.
@@ -1156,6 +1180,19 @@ class BLECollector(BaseCollector):
             for key, value in data.items()
             if value
         }
+
+    def service_data_hex(self, advertisement):
+        """Return passive service-data values in a JSON-safe representation."""
+        if advertisement is None:
+            return {}
+        data = getattr(advertisement, "service_data", None) or {}
+        output = {}
+        for uuid, value in data.items():
+            try:
+                output[str(uuid)] = bytes(value).hex()
+            except (TypeError, ValueError):
+                continue
+        return output
 
     def findmy_accessory_fields(self, advertisement):
         """Decode non-key metadata from an Apple Find My advertisement."""

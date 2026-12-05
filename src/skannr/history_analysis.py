@@ -428,7 +428,7 @@ class HistoryAnalyzer:
                 set(ssids) & set(self.config.get("sensitive_ssids") or [])
             )
             if sensitive:
-                # The watch list is user-defined in config/skannr.yaml; Skannr does not
+                # The watch list is user-defined in ~/.config/skannr/skannr.yaml; Skannr does not
                 # ship with any sensitive SSIDs by default.
                 observations.append(
                     self.observation(

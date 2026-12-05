@@ -3,7 +3,7 @@
 Gated behind ``~/.config/skannr/collectors/llm.yaml`` — file absent or
 ``enabled: false`` and the feature is hidden. Supports OpenAI Responses and
 Anthropic Messages APIs (including DeepSeek's Anthropic-compatible endpoint).
-Each request is logged to ``runtime/logs/llm/YYYY-MM-DD.jsonl`` with token
+Each request is logged to ``~/.config/skannr/runtime/logs/llm/YYYY-MM-DD.jsonl`` with token
 usage and cost when a price entry is configured.
 """
 
@@ -13,7 +13,8 @@ import os
 import time
 
 from .base import BaseCollector, STATE_OFFLINE, STATE_ONLINE
-from ..paths import CONFIG_DIR, ensure_owner
+from ..log_utils import list_json_state, load_json_state, save_json_atomic, sqlite_event_store
+from ..paths import CONFIG_DIR, RUNTIME_LOG_DIR, ensure_owner
 from ..snapshots import load_snapshots
 
 # ── Pricing per 1M tokens (USD) ──────────────────────────────────
@@ -399,23 +400,16 @@ class LLMCollector(BaseCollector):
         if self._log_dir_resolved is None:
             global_config = self.config.get("_global_config") or {}
             fs = (global_config.get("persistence") or {}).get("filesystem") or {}
-            base = fs.get("log_dir", "runtime/logs")
-            if not os.path.isabs(base):
-                # Relative to the project root, not CONFIG_DIR.
-                from ..paths import PROJECT_ROOT
-
-                base = os.path.join(PROJECT_ROOT, base)
+            base = fs.get("log_dir")
+            if not base:
+                base = RUNTIME_LOG_DIR
+            elif not os.path.isabs(base):
+                runtime_root = global_config.get("_runtime_storage_root") or CONFIG_DIR
+                base = os.path.join(runtime_root, base)
             self._log_dir_resolved = os.path.join(base, "llm")
         return self._log_dir_resolved
 
     def _log_usage(self, inquiry, status, usage, model=None):
-        path = self._resolve_log_dir()
-        os.makedirs(path, exist_ok=True)
-        ensure_owner(path)
-
-        today = time.strftime("%Y-%m-%d")
-        filepath = os.path.join(path, "{}.jsonl".format(today))
-
         model = model or str(self.config.get("model", "")).strip()
         prices = _PRICES.get(model, {})
         cache_read = usage.get("cache_read_input_tokens", 0)
@@ -429,6 +423,7 @@ class LLMCollector(BaseCollector):
                 + usage.get("output_tokens", 0) * prices.get("output", 0)
             ) / 1_000_000
 
+        timestamp = time.time()
         record = {
             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
             "model": model,
@@ -442,6 +437,27 @@ class LLMCollector(BaseCollector):
             "cost": round(cost, 6) if cost is not None else None,
         }
 
+        store = sqlite_event_store()
+        if store is not None:
+            try:
+                store.write(
+                    {
+                        "collector": "llm",
+                        "type": "analysis_usage",
+                        "timestamp": record["ts"],
+                        "timestamp_epoch": timestamp,
+                        "data": record,
+                    }
+                )
+            except Exception as exc:
+                logging.warning("LLM usage database write failed: %s", exc)
+            return
+
+        path = self._resolve_log_dir()
+        os.makedirs(path, exist_ok=True)
+        ensure_owner(path)
+        today = time.strftime("%Y-%m-%d")
+        filepath = os.path.join(path, "{}.jsonl".format(today))
         try:
             existed = os.path.exists(filepath)
             with open(filepath, "a", encoding="utf-8") as fh:
@@ -515,13 +531,7 @@ class LLMCollector(BaseCollector):
             self._resolve_log_dir(), "..", "device_history", "subject_history.json"
         )
         path = os.path.normpath(path)
-        if not os.path.exists(path):
-            return {}
-        try:
-            with open(path, "r", encoding="utf-8") as fh:
-                return json.load(fh)
-        except (OSError, json.JSONDecodeError):
-            return {}
+        return load_json_state(path, {}) or {}
 
     @staticmethod
     def _find_subject(sh, subject_key):
@@ -555,12 +565,8 @@ class LLMCollector(BaseCollector):
             self._resolve_log_dir(), "..", "device_history", "subject_annotations.json"
         )
         path = os.path.normpath(path)
-        if not os.path.exists(path):
-            return None
-        try:
-            with open(path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, json.JSONDecodeError):
+        data = load_json_state(path)
+        if not isinstance(data, dict):
             return None
         anns = data.get("annotations", {})
         if not isinstance(anns, dict):
@@ -598,6 +604,14 @@ class LLMCollector(BaseCollector):
     def _load_raw_events(
         self, collector, limit=5, match_field=None, match_value=None, tail_bytes=131072
     ):
+        store = sqlite_event_store()
+        if store is not None:
+            if match_field is not None:
+                return store.query_json_field(
+                    collector, match_field, match_value, limit=limit
+                )
+            return store.query(collector=collector, limit=limit)
+
         import glob
 
         coll_dir = os.path.join(os.path.dirname(self._resolve_log_dir()), collector)
@@ -898,17 +912,17 @@ class LLMCollector(BaseCollector):
         delta_hours = delta_hours[-self.MAX_DELTA_HOURS:]
         return self._format_presence_timeline(
             [snapshots[h] for h in delta_hours],
-            "Delta Since Last Report",
+            "Delta Since Last SKIR",
         )
 
     # ── SKIR: Skannr Intelligence Report ─────────────────────────
 
-    def build_skir_context(self, report_bundle, subjects=None):
-        """Build LLM context from reports + full subject data.
+    def build_skir_context(self, report_bundle, subjects=None, snapshots=None):
+        """Build LLM context from History summaries and source evidence.
 
-        Includes ALL subjects per collector so the LLM can do forensic
-        cross-subject analysis (e.g. which 4 TPMS sensors form one car),
-        not just summarize what ReportsBuilder already found.
+        Includes bounded Subject summaries per collector and explicit
+        cross-collector evidence. SQLite-provided summaries are intentionally
+        described as compact and incomplete in the model prompt.
         """
         reports = report_bundle.get("reports") or []
         window = report_bundle.get("window") or {}
@@ -920,8 +934,8 @@ class LLMCollector(BaseCollector):
         days = window.get("days", "?")
         gen = report_bundle.get("generated_at", "unknown")
         sections.append(
-            "## Period: {label} ({days}d) — {gen}\n"
-            "Reports: {total} total ({w} warning, {i} info)".format(
+            "## History period: {label} ({days}d) — {gen}\n"
+            "Summary records: {total} ({w} warning, {i} informational)".format(
                 label=label,
                 days=days,
                 gen=gen,
@@ -930,6 +944,85 @@ class LLMCollector(BaseCollector):
                 i=counts.get("info", 0),
             )
         )
+
+        correlations = report_bundle.get("history_correlations") or {}
+        exact = correlations.get("same_identifier") or []
+        if exact:
+            lines = [
+                "## Exact identifier matches",
+                "These rows show equal normalized identifiers across collectors. They do not resolve rotating identifiers or prove a shared physical device.",
+            ]
+            for item in exact[:50]:
+                lines.append(
+                    "- {namespace}:{value} | collectors={collectors} | observations={count}".format(
+                        namespace=item.get("namespace", "?"),
+                        value=item.get("value", "?"),
+                        collectors=", ".join(item.get("collectors") or []),
+                        count=item.get("observation_count", 0),
+                    )
+                )
+            sections.append("\n".join(lines))
+        coincident = correlations.get("coincident") or []
+        if coincident:
+            lines = [
+                "## Spatiotemporal coincidence candidates",
+                "These are event positions from different collectors that fall within the configured time and distance limits. They are co-occurrence evidence only and do not establish common identity.",
+            ]
+            for item in coincident[:30]:
+                evidence = item.get("evidence") or []
+                left = evidence[0] if evidence else {}
+                right = evidence[1] if len(evidence) > 1 else {}
+                lines.append(
+                    "- {left} / {left_role} and {right} / {right_role}: {distance} m, {seconds} sec; {assessment}".format(
+                        left=left.get("collector", "?"),
+                        left_role=left.get("role", "position"),
+                        right=right.get("collector", "?"),
+                        right_role=right.get("role", "position"),
+                        distance=item.get("distance_m", "?"),
+                        seconds=item.get("time_delta_seconds", "?"),
+                        assessment=item.get("distance_assessment", "unassessed"),
+                    )
+                )
+            sections.append("\n".join(lines))
+
+        collector_summaries = report_bundle.get("collector_summaries") or []
+        if collector_summaries:
+            lines = ["## Collector event coverage"]
+            for item in collector_summaries[:80]:
+                lines.append(
+                    "- {collector}/{event_type}: {count} events, {first} to {last}".format(
+                        collector=item.get("collector", "?"),
+                        event_type=item.get("event_type", "?"),
+                        count=item.get("event_count", 0),
+                        first=time.strftime(
+                            "%Y-%m-%d %H:%M:%S",
+                            time.localtime(item.get("first_seen_epoch", 0)),
+                        ),
+                        last=time.strftime(
+                            "%Y-%m-%d %H:%M:%S",
+                            time.localtime(item.get("last_seen_epoch", 0)),
+                        ),
+                    )
+                )
+            sections.append("\n".join(lines))
+
+        query_limits = report_bundle.get("history_query_limits") or {}
+        if query_limits:
+            sections.append(
+                "## History query limits\n"
+                "This context is bounded: up to {subjects} Subject/collector rows, "
+                "{exact} exact-identifier matches, {points} position points for "
+                "coincidence, {coincident} coincidence candidates, and {hours} "
+                "hourly Subject rows. Larger datasets may be truncated. Hourly "
+                "gaps mean no retained matching observation was recorded in that "
+                "bucket; they do not prove a device was absent.".format(
+                    subjects=query_limits.get("subjects", "?"),
+                    exact=query_limits.get("exact_identifier_matches", "?"),
+                    points=query_limits.get("coincidence_position_points", "?"),
+                    coincident=query_limits.get("coincidence_candidates", "?"),
+                    hours=query_limits.get("hourly_subject_rows", "?"),
+                )
+            )
 
         # ── Subject data by collector (FULL, per-collector) ──
         if subjects:
@@ -1103,7 +1196,8 @@ class LLMCollector(BaseCollector):
             sections.append("")  # blank line after subject data
 
         # ── 24h presence timeline ──
-        snapshots = load_snapshots(self._sh_snapshots_dir())
+        if snapshots is None:
+            snapshots = load_snapshots(self._sh_snapshots_dir())
         timeline = self._build_presence_timeline(snapshots=snapshots)
         if timeline:
             sections.append(timeline)
@@ -1122,7 +1216,7 @@ class LLMCollector(BaseCollector):
             and r.get("score", 0) >= 75
         ]
         if priority:
-            lines = ["## Priority Reports ({} items)".format(len(priority))]
+            lines = ["## Priority History Summaries ({} items)".format(len(priority))]
             for r in priority[:20]:
                 ev = r.get("evidence") or {}
                 alert = (
@@ -1145,8 +1239,10 @@ class LLMCollector(BaseCollector):
 
         return "\n\n".join(sections)
 
-    async def generate_skir(self, window_days=7):
-        """Generate a Skannr Intelligence Report from the current report bundle.
+    async def generate_skir(
+        self, window_days=7, report_bundle=None, subjects=None, snapshots=None
+    ):
+        """Generate SKIR from the current History bundle.
 
         Returns a SKIR dict with sections keyed for frontend rendering,
         or ``{"error": str}`` on failure.
@@ -1156,14 +1252,24 @@ class LLMCollector(BaseCollector):
         if not self._client:
             return {"error": self.warning or "LLM is not available."}
 
-        bundle = self._load_report_bundle(window_days)
-        if not bundle or not bundle.get("reports"):
-            return {"error": "No report data available for SKIR generation."}
-
-        sh = self._load_subject_history()
-        subjects = sh.get("subjects") if isinstance(sh, dict) else None
-
-        context = self.build_skir_context(bundle, subjects=subjects)
+        bundle = report_bundle or self._load_report_bundle(window_days)
+        if subjects is None:
+            sh = self._load_subject_history()
+            subjects = sh.get("subjects") if isinstance(sh, dict) else None
+        has_history = bool(
+            bundle
+            and (
+                bundle.get("reports")
+                or bundle.get("history_correlations")
+                or bundle.get("collector_summaries")
+                or subjects
+            )
+        )
+        if not has_history:
+            return {"error": "No History data available for SKIR generation."}
+        context = self.build_skir_context(
+            bundle, subjects=subjects, snapshots=snapshots
+        )
         skir_prompt = self._build_skir_system_prompt(bundle)
         max_tok = int(self.config.get("skir_max_tokens", 65536))
 
@@ -1203,14 +1309,30 @@ class LLMCollector(BaseCollector):
         """Return the SKIR-generation system prompt."""
         window = bundle.get("window") or {}
         label = window.get("label", "unknown")
+        if bundle.get("history_source") == "sqlite":
+            return (
+                "You are Skannr's RF intelligence analyst. You receive compact, "
+                "SQLite-backed History summaries, event coverage, and explicit "
+                "cross-collector evidence. The available subject rows contain "
+                "identifiers, collector names, observation counts, and time "
+                "bounds; they are not full packet or sensor payloads. State the "
+                "limits of this evidence and do not infer device identity from "
+                "coincidence. Exact identifier matches mean only that the same "
+                "normalized value was observed by multiple collectors. "
+                "Spatiotemporal matches mean only that recorded positions were "
+                "close in time and distance. Summarize supported activity and "
+                "coverage for {label}, identify gaps, and request source evidence "
+                "before making claims that require fields not supplied here."
+            ).format(label=label)
         return (
             "You are Skannr's RF intelligence analyst. You receive:\n"
             "1. Per-collector SUBJECT DATA — every device/signal/event "
             "Skannr observed, with full fields (identity, timing, signal, "
             "protocol-specific data).\n"
-            "2. Priority REPORTS — what the deterministic engine flagged.\n\n"
+            "2. Prioritized History summaries — findings and patterns derived\n"
+            "   deterministically from the selected Subject History window.\n\n"
             "Your job: analyze the SUBJECT DATA to find patterns the "
-            "deterministic engine MISSED. The reports are hints; the subjects "
+            "deterministic engine MISSED. The summaries are hints; the subjects "
             "are the truth.\n\n"
             "PER-COLLECTOR ANALYSIS REQUIRED:\n"
             "- **rtl433**: Group sensors by protocol. Within each protocol "
@@ -1266,7 +1388,7 @@ class LLMCollector(BaseCollector):
             "PRESENCE TIMELINE:\n"
             "Two presence timeline sections may appear:\n"
             "1. '24h Presence Timeline' — the last 24 hours (current state).\n"
-            "2. 'Delta Since Last Report' — hours between the previous SKIR\n"
+            "2. 'Delta Since Last SKIR' — hours between the previous SKIR\n"
             "   generation and 24h ago (what happened since you last looked).\n"
             "Compare them to identify what CHANGED since the last report:\n"
             "- Subjects in Current but NOT in Delta = new arrivals.\n"
@@ -1435,20 +1557,13 @@ class LLMCollector(BaseCollector):
         return os.path.join(base, "skir")
 
     def _save_skir(self, skir):
-        """Persist SKIR to disk and write latest.json."""
+        """Persist SKIR and update the latest report document."""
         d = self._skir_dir()
-        os.makedirs(d, exist_ok=True)
-        ensure_owner(d)
         ts = time.strftime("%Y-%m-%dT%H-%M")
         path = os.path.join(d, "{}.json".format(ts))
         latest = os.path.join(d, "latest.json")
-        body = json.dumps(skir, indent=2, default=str, sort_keys=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(body)
-        ensure_owner(path)
-        with open(latest, "w", encoding="utf-8") as fh:
-            fh.write(body)
-        ensure_owner(latest)
+        save_json_atomic(path, skir, pretty=True)
+        save_json_atomic(latest, skir, pretty=True)
 
     @staticmethod
     def load_latest_skir(log_dir=None):
@@ -1458,13 +1573,7 @@ class LLMCollector(BaseCollector):
 
             log_dir = RUNTIME_LOG_DIR
         path = os.path.join(log_dir, "skir", "latest.json")
-        if not os.path.exists(path):
-            return None
-        try:
-            with open(path, "r", encoding="utf-8") as fh:
-                return json.load(fh)
-        except (OSError, json.JSONDecodeError):
-            return None
+        return load_json_state(path)
 
     @staticmethod
     def list_skirs(log_dir=None):
@@ -1474,6 +1583,25 @@ class LLMCollector(BaseCollector):
 
             log_dir = RUNTIME_LOG_DIR
         skir_dir = os.path.join(log_dir, "skir")
+        documents = list_json_state(os.path.join(skir_dir, ""))
+        if documents is not None:
+            items = []
+            for key, skir in sorted(documents, reverse=True):
+                fname = os.path.basename(key)
+                if fname == "latest.json" or not fname.endswith(".json"):
+                    continue
+                if not isinstance(skir, dict):
+                    continue
+                items.append(
+                    {
+                        "report_id": skir.get("report_id", fname),
+                        "generated_at": skir.get("generated_at", ""),
+                        "generated_at_epoch": skir.get("generated_at_epoch", 0),
+                        "bluf": (skir.get("bluf") or [])[:3],
+                        "period": skir.get("period", {}),
+                    }
+                )
+            return items
         if not os.path.isdir(skir_dir):
             return []
         items = []
@@ -1505,6 +1633,12 @@ class LLMCollector(BaseCollector):
 
             log_dir = RUNTIME_LOG_DIR
         skir_dir = os.path.join(log_dir, "skir")
+        documents = list_json_state(os.path.join(skir_dir, ""))
+        if documents is not None:
+            for _key, skir in sorted(documents, reverse=True):
+                if isinstance(skir, dict) and skir.get("report_id") == report_id:
+                    return skir
+            return None
         if not os.path.isdir(skir_dir):
             return None
         # Try direct filename match first: SKIR-20260628-1756 → 2026-06-28T17-56
@@ -1514,12 +1648,9 @@ class LLMCollector(BaseCollector):
                 ts_part[:4], ts_part[4:6], ts_part[6:8], ts_part[9:11], ts_part[11:13]
             )
             fpath = os.path.join(skir_dir, fname)
-            if os.path.isfile(fpath):
-                try:
-                    with open(fpath, "r", encoding="utf-8") as fh:
-                        return json.load(fh)
-                except (OSError, json.JSONDecodeError):
-                    pass
+            skir = load_json_state(fpath)
+            if skir is not None:
+                return skir
         # Fallback: scan all files
         for fname in sorted(os.listdir(skir_dir), reverse=True):
             if fname == "latest.json" or not fname.endswith(".json"):
@@ -1540,12 +1671,8 @@ class LLMCollector(BaseCollector):
             os.path.dirname(self._resolve_log_dir()), "device_history", "reports.json"
         )
         reports_path = os.path.normpath(reports_path)
-        if not os.path.exists(reports_path):
-            return None
-        try:
-            with open(reports_path, "r", encoding="utf-8") as fh:
-                bundle = json.load(fh)
-        except (OSError, json.JSONDecodeError):
+        bundle = load_json_state(reports_path)
+        if not isinstance(bundle, dict):
             return None
         # If the window doesn't match, still use what's on disk
         return bundle

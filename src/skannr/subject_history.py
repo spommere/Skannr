@@ -1,4 +1,4 @@
-"""Collector-neutral subject history built from retained collector JSONL logs.
+"""Collector-neutral Subject History built from retained collector events.
 
 Subject History is the base layer for longer-lived intelligence products. Raw
 collector logs remain the audit trail, but derived views should reason about
@@ -56,6 +56,7 @@ from .log_utils import (
     event_in_window,
     event_time_epoch,
     has_jsonl_checkpoint,
+    load_json_state,
     now_epoch,
     read_incremental_jsonl_events,
     record_time_epoch,
@@ -988,13 +989,7 @@ class SubjectHistoryBuilder:
 
     def load_persisted_summary(self):
         """Load persisted subject history if present."""
-        try:
-            import json
-
-            with open(self.state_path, "r", encoding="utf-8") as fh:
-                return json.load(fh)
-        except (OSError, ValueError):
-            return None
+        return load_json_state(self.state_path)
 
     def build_direct_observations(self):
         """Read only new direct raw events since the compact-state checkpoint."""
@@ -1012,12 +1007,13 @@ class SubjectHistoryBuilder:
         )
         previous_records = (previous.get("records_read") or {}) if use_previous else {}
         previous_direct_state = previous if use_previous else {}
-        self.recover_empty_enabled_direct_checkpoints(
-            checkpoint, previous_records, previous_direct_state
-        )
-        self.recover_newer_direct_events_after_advanced_checkpoint(
-            checkpoint, previous_direct_state
-        )
+        if not checkpoint.get("backend") == "sqlite":
+            self.recover_empty_enabled_direct_checkpoints(
+                checkpoint, previous_records, previous_direct_state
+            )
+            self.recover_newer_direct_events_after_advanced_checkpoint(
+                checkpoint, previous_direct_state
+            )
         disabled_with_pending = self.disabled_direct_collectors_with_pending_events(
             checkpoint
         )
@@ -1057,7 +1053,9 @@ class SubjectHistoryBuilder:
         )
 
     def advance_disabled_direct_checkpoints(self, checkpoint, preserve_collectors=None):
-        """Advance disabled direct collectors without replaying old raw logs."""
+        """Advance disabled collector cursors without replaying stored events."""
+        if (checkpoint or {}).get("backend") == "sqlite":
+            return
         if self.enabled_collectors is None:
             return
         preserve_collectors = set(preserve_collectors or ())
@@ -1234,13 +1232,7 @@ class SubjectHistoryBuilder:
 
     def read_json_file(self, path):
         """Read one JSON object, returning None when absent or invalid."""
-        try:
-            import json
-
-            with open(path, "r", encoding="utf-8") as fh:
-                return json.load(fh)
-        except (OSError, ValueError):
-            return None
+        return load_json_state(path)
 
     def normalized_direct_observations(self, source):
         """Return durable direct observations in the current event shape."""

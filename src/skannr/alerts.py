@@ -301,7 +301,7 @@ class AlertEngine:
 
     The engine keeps only a bounded in-memory active-alert set. Alert events are
     still persisted by main.py, so the raw audit trail remains under
-    runtime/logs/alerts/*.jsonl.
+    ~/.config/skannr/runtime/logs/alerts/*.jsonl in filesystem mode.
     """
 
     # Community-discovered OUI prefixes for Flock Safety camera hardware
@@ -1167,6 +1167,12 @@ class AlertEngine:
         rssi = self.to_number(data.get("rssi"))
         min_rssi = self.to_number(rule.get("min_rssi"))
         if rssi is not None and min_rssi is not None and rssi < min_rssi:
+            return False
+        findmy_class = str(data.get("findmy_device_class") or "").strip().lower()
+        if data.get("findmy_accessory") and findmy_class in {
+            "apple_device",
+            "airpods",
+        }:
             return False
         if data.get("findmy_accessory"):
             return True

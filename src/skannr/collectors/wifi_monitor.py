@@ -13,6 +13,7 @@ from ..bus import local_now
 from ..location import current_observer_location
 from ..log_utils import now_epoch, read_jsonl_events
 from ..oui_lookup import vendor_info
+from ..paths import CONFIG_DIR, RUNTIME_LOG_DIR
 from .remote_id import RemoteIDTracker, decode_wifi_vendor_payload
 from .base import (
     BaseCollector,
@@ -1006,8 +1007,11 @@ class WiFiMonitorCollector(WiFiCollector):
         """Return the configured persistence log directory."""
         global_config = self.config.get("_global_config") or {}
         filesystem = (global_config.get("persistence") or {}).get("filesystem") or {}
-        log_dir = filesystem.get("log_dir", "runtime/logs")
-        return log_dir if os.path.isabs(log_dir) else os.path.abspath(log_dir)
+        log_dir = filesystem.get("log_dir") or RUNTIME_LOG_DIR
+        if os.path.isabs(log_dir):
+            return log_dir
+        runtime_root = global_config.get("_runtime_storage_root") or CONFIG_DIR
+        return os.path.abspath(os.path.join(runtime_root, log_dir))
 
     def packet_channel(self, packet, dot11_elt):
         """Extract a packet channel, falling back to the hopper state."""

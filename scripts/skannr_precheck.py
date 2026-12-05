@@ -4,8 +4,11 @@
 This script is intentionally standalone and uses only the Python standard
 library so it can run before install.sh creates or updates the virtualenv.
 It reports required/recommended/optional local tools plus selected hardware
-probes, writes config/precheck.yaml by default, and can apply generated
-enabled flags to a freshly copied config/collectors tree. SDR-backed
+probes, checks that Python has a working sqlite3 module, writes
+~/.config/skannr/precheck.yaml by default, and can apply generated enabled
+flags to a freshly copied ~/.config/skannr/collectors tree. SQLite is part of
+Python's standard library and is required by the default persistence backend.
+SDR-backed
 collectors are enabled only when required software and RTL-SDR hardware are
 both present; config-required internet/API collectors stay disabled until the
 operator edits local YAML.
@@ -102,21 +105,21 @@ COLLECTORS = [
         "key": "aprsis",
         "label": "APRS-IS",
         "config_required": True,
-        "hint": "edit config/collectors/aprsis.yaml with callsign/passcode/filter, then set enabled: true",
+        "hint": "edit ~/.config/skannr/collectors/aprsis.yaml with callsign/passcode/filter, then set enabled: true",
         "enable_when_pass": False,
     },
     {
         "key": "noaa",
         "label": "NOAA",
         "config_required": True,
-        "hint": "edit config/collectors/noaa.yaml for local latitude/longitude/state, then set enabled: true",
+        "hint": "edit ~/.config/skannr/collectors/noaa.yaml for local latitude/longitude/state, then set enabled: true",
         "enable_when_pass": False,
     },
     {
         "key": "usgs",
         "label": "USGS",
         "config_required": True,
-        "hint": "edit config/collectors/usgs.yaml for local latitude/longitude/radius, then set enabled: true",
+        "hint": "edit ~/.config/skannr/collectors/usgs.yaml for local latitude/longitude/radius, then set enabled: true",
         "enable_when_pass": False,
     },
     {
@@ -130,14 +133,14 @@ COLLECTORS = [
         "key": "pws",
         "label": "PWS",
         "config_required": True,
-        "hint": "edit config/collectors/pws.yaml with Ambient Weather keys, then set enabled: true",
+        "hint": "edit ~/.config/skannr/collectors/pws.yaml with Ambient Weather keys, then set enabled: true",
         "enable_when_pass": False,
     },
     {
         "key": "rayhunter",
         "label": "Rayhunter",
         "config_required": True,
-        "hint": "edit config/collectors/rayhunter.yaml with the local endpoint, then set enabled: true",
+        "hint": "edit ~/.config/skannr/collectors/rayhunter.yaml with the local endpoint, then set enabled: true",
         "enable_when_pass": False,
     },
 ]
@@ -352,6 +355,28 @@ def run_precheck(check_python=False):
         results.append(result)
         by_key[result["key"]] = result
     return results
+
+
+def sqlite_support():
+    """Confirm this interpreter can create and query a SQLite database."""
+    try:
+        import sqlite3
+
+        connection = sqlite3.connect(":memory:")
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("CREATE TABLE skannr_precheck (value INTEGER)")
+            connection.execute("INSERT INTO skannr_precheck VALUES (1)")
+            result = connection.execute(
+                "SELECT value FROM skannr_precheck"
+            ).fetchone()
+            if result is None or result[0] != 1:
+                raise RuntimeError("SQLite read/write check returned unexpected data")
+            return True, sqlite3.sqlite_version
+        finally:
+            connection.close()
+    except Exception as exc:
+        return False, str(exc)
 
 
 def yaml_scalar(value):
@@ -598,7 +623,7 @@ def parse_args():
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="apply precheck enabled flags to config/collectors/*.yaml",
+        help="apply precheck enabled flags to ~/.config/skannr/collectors/*.yaml",
     )
     parser.add_argument(
         "--precheck", default=str(DEFAULT_OUTPUT), help="precheck YAML path to apply"
@@ -641,12 +666,23 @@ def main():
         return 0
 
     results = run_precheck(check_python=args.check_python)
+    sqlite_ok, sqlite_detail = sqlite_support()
     title = (
         "Skannr collector postcheck:"
         if args.check_python
         else "Skannr collector precheck:"
     )
     print_report(results, title=title)
+    if sqlite_ok:
+        print("\nSkannr persistence check: SQLite {} available".format(sqlite_detail))
+    else:
+        print(
+            "\nSkannr persistence check failed: sqlite3 unavailable: {}".format(
+                sqlite_detail
+            ),
+            file=sys.stderr,
+        )
+        return 1
     if not args.no_write:
         output = Path(args.output)
         write_precheck(output, results)

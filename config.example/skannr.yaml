@@ -1,5 +1,5 @@
 # Main Skannr application configuration. Collector-specific settings live in
-# config/collectors/<collector>.yaml. See REFERENCE.md for the full parameter
+# ~/.config/skannr/collectors/<collector>.yaml at runtime. See REFERENCE.md for the full parameter
 # appendix and guidance on how scan intervals, retries, alerts, findings,
 # reports, and UI freshness windows interact.
 skannr:
@@ -19,13 +19,14 @@ skannr:
   # values are DEBUG, INFO, WARNING, and ERROR.
   log_level: INFO
 
-# Persistence controls where raw JSONL collector events are written and how long
-# local event files are retained before cleanup.
+# Persistence controls where collector events are stored.
 persistence:
-  # filesystem is the supported example backend.
-  backend: filesystem
+  # SQLite is the shared event store for all collectors. Select filesystem only
+  # when an installation intentionally needs the legacy JSONL persistence path.
+  backend: sqlite
   filesystem:
-    # Base directory for collector JSONL files and supporting runtime artifacts.
+    # Runtime paths are relative to this config directory, normally
+    # ~/.config/skannr/runtime/.
     log_dir: runtime/logs
     # Age-based retention for local filesystem logs.
     retention_days: 30
@@ -36,6 +37,23 @@ persistence:
       wifi: 3
       wifi_monitor: 3
       lan: 3
+  # Local database shared by all collectors. Relative paths resolve under this
+  # config directory, normally ~/.config/skannr/.
+  sqlite:
+    db_path: runtime/skannr.sqlite3
+    busy_timeout_sec: 5
+    # Store one passive BLE sample per device per scan window without adding
+    # those samples to the live dashboard event stream.
+    ble_sightings_enabled: true
+    # Record an opted-in GPSD receiver track at this maximum cadence.
+    gpsd_sample_interval_sec: 15
+    retention_days: 30
+    collector_retention_days:
+      # Keep a seven-day query window plus one day of refresh margin.
+      ble: 8
+      wifi: 8
+      wifi_monitor: 8
+      lan: 8
 
 runtime:
   # Internal runtime knobs. Modify only if you know why; very small values can

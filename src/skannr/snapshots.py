@@ -1,7 +1,8 @@
 """Hourly compact Subject History snapshots — save, load, purge.
 
 These compact snapshots are saved once per hour as a side effect of the
-production refresh cycle.  Each snapshot is a lightweight dict keyed by
+production refresh cycle, in SQLite when enabled and as files otherwise. Each
+snapshot is a lightweight dict keyed by
 collector with subject counts, event counts, and per-subject identity/
 enrichment fields.
 
@@ -14,6 +15,7 @@ import time
 from datetime import datetime
 
 from .paths import ensure_owner
+from .log_utils import list_json_state, sqlite_event_store
 
 DEFAULT_RETENTION_HOURS = 168  # 7 days
 
@@ -291,15 +293,36 @@ def _event_count(entry, data, collector):
 
 
 def save_snapshots(snapshots, out_dir, retention_hours=DEFAULT_RETENTION_HOURS):
-    """Persist snapshots and purge files older than *retention_hours*.
+    """Persist snapshots and purge entries older than *retention_hours*.
 
     A non-positive *retention_hours* disables purging entirely (unbounded
     retention) — it must NOT be treated as "delete everything".
     """
-    os.makedirs(out_dir, exist_ok=True)
-    ensure_owner(out_dir)
     now = int(time.time())
     cutoff = now - (retention_hours * 3600)
+
+    store = sqlite_event_store()
+    if store is not None:
+        prefix = "snapshot:{}:".format(os.path.abspath(out_dir))
+        if retention_hours > 0:
+            for key, _snapshot in store.list_documents(prefix):
+                try:
+                    hour_epoch = int(key.rsplit(":", 1)[-1])
+                except (TypeError, ValueError):
+                    continue
+                if hour_epoch < cutoff:
+                    store.delete_document(key)
+        for hour_epoch, snap in sorted(snapshots.items()):
+            ts = _hour_label(hour_epoch)
+            out = {"hour_start": ts, "hour_start_epoch": hour_epoch}
+            out.update(snap)
+            store.write_document(
+                "{}{}".format(prefix, int(hour_epoch)), out
+            )
+        return len(snapshots)
+
+    os.makedirs(out_dir, exist_ok=True)
+    ensure_owner(out_dir)
 
     # Purge old (0 or negative retention = never purge)
     if retention_hours > 0:
@@ -327,8 +350,14 @@ def save_snapshots(snapshots, out_dir, retention_hours=DEFAULT_RETENTION_HOURS):
 
 
 def load_snapshots(snap_dir):
-    """Load all snapshots from disk, keyed by hour_start_epoch."""
+    """Load all snapshots, keyed by hour_start_epoch."""
     snapshots = {}
+    documents = list_json_state("snapshot:{}:".format(os.path.abspath(snap_dir)))
+    if documents is not None:
+        for _key, data in documents:
+            if isinstance(data, dict) and data.get("hour_start_epoch") is not None:
+                snapshots[data["hour_start_epoch"]] = data
+        return snapshots
     if not os.path.isdir(snap_dir):
         return snapshots
     for fname in sorted(os.listdir(snap_dir)):

@@ -3,9 +3,10 @@
 Skannr is a local monitoring dashboard for Wi-Fi, Bluetooth, Remote ID
 aircraft, optional GPSD observer location, and situational context from
 RTL-433/ADS-B/APRS-IS/NOAA/USGS/SWPC/PWS, plus passive LAN observations. It runs
-on Linux hosts such as Raspberry Pi OS or Kali, records local JSONL event logs,
-and provides live views plus deterministic Insights, Subject History, Alerts,
-and Reports through a browser UI.
+on Linux hosts such as Raspberry Pi OS or Kali and stores collector events in a
+local SQLite database by default. The backend provides time-bounded History,
+evidence drilldown, and deterministic cross-collector queries to the browser;
+filesystem JSONL remains available as a compatibility backend.
 
 Skannr is designed for local monitoring of your own environment. It does not
 perform wireless attacks or packet injection. Optional LLM analysis sends
@@ -28,7 +29,8 @@ For architecture, event flow, collector internals, and extension notes, see
 - `src/skannr/`: Python package, collector code, shipped UI, and bundled lookup data
 - `config.example/`: generic config template for source upload and fresh installs
 - `~/.config/skannr/`: local runtime configuration; precheck may create it, and `install.sh` fills it from `config.example/` on fresh installs
-- `runtime/`: generated logs, materialized views, and runtime state
+- `~/.config/skannr/runtime/`: SQLite database, application logs, and
+  filesystem-backend state
 - `requirements/*.txt`: Python dependency manifests
 - `scripts/`: install checks, validation helpers, and internal regression tools
 
@@ -39,6 +41,7 @@ Versioning policy:
 - `0.1.x`: bug fixes and documentation updates
 - `0.2.x`: meaningful feature additions or data format changes
 - `0.3.x`: architecture and collector data-flow changes
+- `0.4.x`: SQLite persistence, queryable history, and storage migrations
 - `1.0.0`: stable operator-facing behavior and config/log compatibility
 
 > **⚠️ Configuration moved in 0.3.5**
@@ -64,7 +67,15 @@ moves config outside the repository tree so it survives `git clone`,
   ready.
 - If neither exists → fresh install. Skannr writes defaults to the new location.
 
-`--config /path/to/skannr.yaml` still works and skips migration.
+`--config /path/to/skannr.yaml` still works and skips migration. Existing
+configuration files are not rewritten during upgrades. Check
+`persistence.backend`: set it to `sqlite` to use the SQLite event store. Existing
+JSONL files are not imported automatically; use the importer in
+[Importing existing JSONL data](#importing-existing-jsonl-data) if the old
+history should be available in SQLite. The installer does not move an existing
+`runtime/` tree. Existing absolute `db_path` or `log_dir` settings continue to
+use their configured locations; relative paths now resolve under the active
+config directory.
 
 ## Install Model
 
@@ -79,11 +90,15 @@ and local collector enablement:
    If you have RTL-SDR hardware, run this with `sudo` so `rtl_test -t` can
    access the USB device — otherwise the hardware probe may fail or produce
    garbled output. `install.sh` re-runs the precheck automatically on fresh
-   config, so this step is purely a preview.
+   config, so this step is purely a preview. The precheck also verifies that
+   the selected Python interpreter can use its standard-library `sqlite3`
+   module; SQLite does not require a separate Python package.
 3. Run `./install.sh`. On a fresh config, it copies `config.example/` into
    `~/.config/skannr/`, applies `precheck.yaml`, installs Python dependencies,
    runs `scripts/skannr_postcheck.py`, writes `postcheck.yaml`, and applies
-   the final postcheck result. Existing configs are not rewritten.
+   the final postcheck result. The postcheck verifies SQLite support in the
+   virtualenv Python. Existing configs are not rewritten, and existing JSONL
+   data is not imported automatically.
 4. Review `~/.config/skannr/collectors/*.yaml` for any collector you want to
    enable or
    disable manually, especially config-required internet/API collectors.
@@ -291,11 +306,11 @@ To use a non-default config path:
 
 ```bash
 SKANNR_DIR=/path/to/skannr
-sudo env PYTHONPATH="$SKANNR_DIR/src" "$SKANNR_DIR/.venv/bin/python" -m skannr.main --config "$SKANNR_DIR/~/.config/skannr/skannr.yaml"
+sudo env PYTHONPATH="$SKANNR_DIR/src" "$SKANNR_DIR/.venv/bin/python" -m skannr.main --config "$HOME/.config/skannr/skannr.yaml"
 ```
 
-By default `runtime/logs/skannr.log` is quiet: it records process and collector
-start/stop, startup configuration summaries, and warnings/errors only. Per-cycle
+By default `~/.config/skannr/runtime/logs/skannr.log` is quiet: it records
+process and collector start/stop, startup configuration summaries, and warnings/errors only. Per-cycle
 diagnostics (derived-refresh timing, SSE connects, per-request and per-feed
 detail) are written at DEBUG level and only appear with `--debug` or
 `log_level: DEBUG`.
@@ -307,10 +322,12 @@ SKANNR_DIR=/path/to/skannr
 sudo env PYTHONPATH="$SKANNR_DIR/src" "$SKANNR_DIR/.venv/bin/python" -m skannr.main --debug
 ```
 
-Debug mode raises log verbosity to `DEBUG` and writes to `runtime/logs/skannr.log`. If
+Debug mode raises log verbosity to `DEBUG` and writes to
+`~/.config/skannr/runtime/logs/skannr.log`. If
 Skannr is started from a graphical desktop with a supported terminal available,
 it also opens a small live `tail -F` log window. Headless and systemd runs keep
-logging to `runtime/logs/skannr.log`; use `tail -f runtime/logs/skannr.log` from
+logging to `~/.config/skannr/runtime/logs/skannr.log`; use
+`tail -f ~/.config/skannr/runtime/logs/skannr.log` from
 another shell.
 
 ## Browser Access
@@ -449,7 +466,8 @@ Generic defaults for source upload and fresh installs live under
 `config.example/`. On a new machine, run `./install.sh` or copy them manually:
 
 ```bash
-cp -a config.example/. config/
+mkdir -p ~/.config/skannr
+cp -a config.example/. ~/.config/skannr/
 ```
 
 Changing YAML settings requires restarting Skannr so the browser receives the
@@ -458,15 +476,14 @@ new metadata and collector configuration.
 ### Post-Install Local YAML Checklist
 
 After `./install.sh`, review these local files on each Skannr host. The files
-under `config/` are machine-specific; do not edit `config.example/` for a live
-Pi unless you are intentionally changing the shipped template.
+under `~/.config/skannr/` are machine-specific; do not edit `config.example/`
+for a live Pi unless you are intentionally changing the shipped template.
 
 - `~/.config/skannr/skannr.yaml`
   - Set `skannr.listeners` to the HTTP endpoints Skannr should bind, such as
     `127.0.0.1:5004`, `0.0.0.0:5004`, or `[::]:5006`.
-  - Review `persistence.filesystem.retention_days` and
-    `persistence.filesystem.log_dir` if the host has limited storage or a
-    custom runtime path.
+  - Review `persistence.sqlite.retention_days`, per-collector overrides, and
+    `persistence.sqlite.db_path` for available storage and runtime placement.
 - `~/.config/skannr/collectors/aprsis.yaml`
   - Set `enabled: true` only when this host should use APRS-IS.
   - Set `callsign` and `passcode`; use `-1` only for read-only/NOCALL-style
@@ -542,16 +559,22 @@ installs. `config/` is machine-specific local state.
 
 `persistence`:
 
-- `backend`: persistence implementation. The current implementation is
-  `filesystem`.
-- `filesystem.log_dir`: runtime log/materialized-state directory. Relative
-  paths are resolved under the Skannr project root.
-- `filesystem.retention_days`: default raw JSONL retention for collectors
-  without an override. `0` removes matching retained JSONL at startup; large
-  values effectively disable cleanup.
-- `filesystem.collector_retention_days`: per-collector overrides. BLE, Wi-Fi,
-  Wi-Fi Monitor, and LAN default to three days; other collectors use the global
-  value.
+- `backend`: `sqlite` by default. Set to `filesystem` only to use the legacy
+  JSONL event and state backend.
+- `sqlite.db_path`: shared database path; defaults to
+  `~/.config/skannr/runtime/skannr.sqlite3`. Relative paths resolve under
+  the directory containing the active config file.
+- `sqlite.busy_timeout_sec`: maximum time to wait for a database lock.
+- `sqlite.retention_days`: default SQLite event retention. The example keeps
+  high-volume BLE, Wi-Fi, Wi-Fi Monitor, and LAN data for eight days through
+  per-collector overrides, and other collectors for 30 days.
+- `sqlite.ble_sightings_enabled`: store passive BLE scan-window sightings in
+  History without broadcasting each sample as a live event.
+- `sqlite.gpsd_sample_interval_sec`: maximum sample rate for an explicitly
+  enabled GPSD observer track.
+- `filesystem.log_dir`, `filesystem.retention_days`, and
+  `filesystem.collector_retention_days`: settings for the optional JSONL
+  backend. Filesystem retention uses file modification times.
 
 `runtime`:
 
@@ -941,184 +964,108 @@ Reports call a Wi-Fi AP, Wi-Fi client, or named/static Bluetooth device "new".
 The Wi-Fi thresholds add managed-scan presence signals to Reports: recurring
 AP/SSID days, long AP presence, intermittent AP windows, and large RSSI swings.
 
-## Logs, Retention, And Derived Data
+## Storage, History, And Refresh
 
-Runtime files are written under `<skannr-dir>/runtime/logs` by default:
+SQLite is the default persistence backend. The default database path is
+`~/.config/skannr/runtime/skannr.sqlite3`; with `XDG_CONFIG_HOME` set, the
+same path is under `$XDG_CONFIG_HOME/skannr/runtime/`. Change
+`persistence.sqlite.db_path` to move it. Relative runtime paths resolve under
+the directory containing `skannr.yaml` (normally `~/.config/skannr/`). The
+database is shared by all collectors and stores normalized event envelope
+columns plus each collector's event payload. Indexed tables hold normalized
+identifier evidence and location evidence with its role and provenance. Cached
+History and other generated state documents are stored in SQLite as well.
 
-```text
-runtime/logs/<collector>/YYYY-MM-DD.jsonl
-runtime/logs/skannr.log
-runtime/logs/device_history/subject_history.json
-runtime/logs/device_history/subject_annotations.json
-runtime/logs/device_history/history_analysis.json
-runtime/logs/device_history/reports.json
+The browser does not open the database or read raw event rows directly. The
+backend queries SQLite, builds bounded History and compatibility responses, and
+serves those responses through Skannr's HTTP API. The `/history/v2/*` query
+service supports time-bounded Subject summaries, activity, collector summaries,
+evidence drilldown, map points, exact identifier matches, and time/location
+coincidence candidates. The existing dashboard also continues to receive its
+established `/derived_views` response shape.
+
+Exact-identifier results mean the same normalized value was recorded in a
+shared namespace; they do not merge Subjects. Coincidence results identify
+events from different collectors that are close in time and location, retaining
+the source location roles and reported accuracy. These are inspectable evidence
+candidates, not identity conclusions. Neither query requires an LLM. SKIR
+remains available as a separate optional generated report.
+
+Filesystem JSONL remains selectable with `persistence.backend: filesystem`.
+In that mode collector events and derived state use files under
+`~/.config/skannr/runtime/logs/` by default. SQLite mode writes new collector
+events to the database rather than JSONL. The standard SQLite configuration is in
+[`config.example/skannr.yaml`](config.example/skannr.yaml).
+
+### Importing existing JSONL data
+
+The importer can add retained legacy events and supported operator documents to
+SQLite. It reports progress per file, resumes from saved file cursors after an
+interruption, skips already-imported records, and leaves the source logs intact.
+Stop Skannr before importing, then run:
+
+```bash
+PYTHONPATH=src .venv/bin/python -m skannr.persistence.legacy_import \
+  --source /path/to/Skannr/runtime/logs \
+  --database "$HOME/.config/skannr/runtime/skannr.sqlite3" \
+  --target-log-dir "$HOME/.config/skannr/runtime/logs"
 ```
 
-The `device_history` directory name is historical. `subject_history.json` is the
-primary materialized history model; the directory also stores per-collector
-direct state and analysis artifacts. `subject_annotations.json` is a durable user
-overlay for custom subject annotations. It is not rebuilt from raw logs and is
-not removed by log pruning. Delete it explicitly only when intentionally
-removing operator-provided names as part of a clean start.
+Replace the source path with the existing JSONL directory for this host. The
+example uses the old checkout location; if the JSONL tree is already under
+`~/.config/skannr/runtime/logs`, use that as `--source` instead. The importer
+preserves supported annotations, SKIR documents, and hourly snapshots when
+present. It does not delete or rewrite the JSONL source.
 
-Randomized or locally administered identities are kept as raw evidence in JSONL
-logs but are grouped in normal materialized history when they have no stronger
-stable identity. For example, Wi-Fi monitor probe MACs and Bluetooth private
-addresses appear as aggregate randomized-device rows instead of thousands of
-one-off subjects. The `WiFiBLEPostprocessor` (internal to Subject History)
-performs this grouping, so normal refreshes do not keep rewriting per-MAC churn.
-Older installs may still contain `findings_history.json`; current Skannr treats
-that file as a legacy compatibility artifact and does not use it as an Insights
-or Reports upstream.
+### Retention and observation detail
 
-`subject_history.json` is the collector-neutral materialized layer for
-long-lived intelligence. Wi-Fi and Bluetooth observations are processed by an
-internal `WiFiBLEPostprocessor` (session tracking, vendor enrichment, privacy
-grouping), but the resulting AP, client, and Bluetooth rows are exposed as
-Subject History alongside APRS-IS, Rayhunter,
-RTL-SDR, RTL-433, ADS-B, NOAA, USGS, SWPC, PWS, and LAN subjects. The browser receives the
-smaller subject/report views, not the retained direct-observation state.
-
-Raw collector events are JSONL. Skannr uses epoch seconds internally for time
-comparisons and durations. UI-facing local timestamps are derived from those
-epoch values on the Skannr host where the data is collected and shown in:
-
-```text
-YYYY-MM-DD HH:MM:SS
-```
-
-New event and summary records include both forms, for example
-`timestamp_epoch` plus `timestamp`, or `last_seen_epoch` plus `last_seen`.
-The browser uses epoch values for age/delta calculations only; it does not parse
-or reformat Skannr timestamp strings in the browser machine's timezone.
-
-Retention is controlled by:
+SQLite retention is controlled by:
 
 ```yaml
 persistence:
-  filesystem:
+  sqlite:
     retention_days: 30
     collector_retention_days:
-      ble: 3
-      wifi: 3
-      wifi_monitor: 3
-      lan: 3
+      ble: 8
+      wifi: 8
+      wifi_monitor: 8
+      lan: 8
 ```
 
-`retention_days` and each per-collector value must be `0` or greater. A
-per-collector value overrides the global default for that collector; unlisted
-collectors keep the global value. Skannr defaults BLE, Wi-Fi, Wi-Fi Monitor,
-and LAN raw logs to three days, with 30 days for other collectors. Setting the
-global value to `0` deletes all retained JSONL logs, including overridden
-collectors. Cleanup runs at startup and uses file modification times, so daily
-files can include some events older than the configured interval. Existing
-materialized history remains, but shortened raw retention limits how much old
-data can be rebuilt if a derived summary is lost.
+The global value applies to collectors without overrides. The default eight-day
+window for BLE, Wi-Fi, Wi-Fi Monitor, and LAN preserves a seven-day query range
+plus a refresh margin. Retention is applied at startup using event timestamps.
+Setting global `retention_days: 0` deletes all event rows; setting an individual
+collector's value to `0` deletes that collector's events. Generated documents
+are separate from event retention.
 
-- `0` per collector: delete that collector's retained JSONL logs during startup rotation
-- `30`: keep roughly 30 days when used as the global default
-- `999999`: effectively disable cleanup for that scope; per-collector overrides
-  continue to apply to listed collectors
+When enabled, passive BLE history stores a `device_sighting` sample per device
+and successful scan window, including available signal and advertisement
+details. These high-volume samples are available to History queries without
+being broadcast as individual live UI events. BLE GATT data such as battery
+percentage is read only through the explicit BLE Identify action. GPSD receiver
+track storage is off by default and can be enabled with
+`collectors.gpsd.store_observer_track`; receiver position is labeled separately
+from the location reported by a device or event.
 
-Insights, Reports, and Subject History use the selected dashboard View window.
-The server rebuilds derived views autonomously on a background schedule, so data
-stays current even with no browser connected. The browser polls for new data at
-a configurable interval:
+The `device_history` directory and some API field names remain for compatibility
+with the existing dashboard. `Subject` remains Skannr's user-facing term for a
+device, station, aircraft, network, or other tracked entity. Epoch timestamps
+are used for sorting and elapsed-time calculations; displayed local timestamps
+come from the Skannr host.
 
-```yaml
-ui:
-  derived_refresh_interval_min: 15     # rebuild + poll (minutes)
-  derived_refresh_timeout_sec: 600     # manual refresh timeout
-```
+The server refreshes cached dashboard responses in the background. The default
+`ui.derived_refresh_interval_min` is 15 minutes; set it to `0` to disable the
+scheduled refresh and browser polling. Manual Refresh requests an immediate
+backend refresh. SQLite-backed refreshes use database event cursors and
+time-range queries instead of scanning collector JSONL files. Refresh progress
+is available at `/derived_views/status` and in
+`~/.config/skannr/runtime/logs/skannr.log` when DEBUG logging is enabled.
 
-Set `derived_refresh_interval_min: 0` to disable both the server rebuild
-scheduler and browser polling. Manual Refresh still works.
-
-The derived views have different jobs:
-
-- Insights: recent event log, tactical/debuggable.
-- Reports: ranked intelligence summary, strategic/operator-facing.
-- Subject History: collector-neutral subject rollup for reports, analysis, and
-  the History tab. It includes Wi-Fi/Bluetooth plus APRS-IS, Rayhunter,
-  RTL-SDR, RTL-433, ADS-B, NOAA, USGS, SWPC, PWS, and LAN subjects.
-- Compact privacy groups: BLE, Wi-Fi randomized-client, and LAN private-MAC
-  groups stay as one main-table row, while detail panes expose bounded
-  per-member evidence such as MAC, first/last seen, counts, signal, and
-  identity/source context.
-- Wi-Fi/Bluetooth compatibility view: internal view derived from Subject History
-  for older browser drilldown and live-table code.
-
-Insights are intentionally shorter-lived than Reports or Subject History. They
-use the selected dashboard View window as an upper bound, then apply the
-configured recent-event lookback:
-
-```yaml
-history_analysis:
-  insights_recent_minutes: 60
-```
-
-Set `insights_recent_minutes: 0` to show every Insight in the selected View
-window. Reports and Subject History are not shortened by this setting.
-
-The status line shows when data was last refreshed (e.g. ``refreshed at 03:52``).
-The Manual Refresh button is available when you want an immediate rebuild. A
-refresh request times out after `derived_refresh_timeout_sec`.
-
-After a fresh log cleanup, the browser may initially load empty cached derived
-summaries before the first scan events have been folded into Subject History. If
-live Wi-Fi/Bluetooth rows arrive, or collector status shows scan events have
-already happened while Subject History is still empty, the browser starts a
-throttled catch-up refresh instead of waiting for the normal automatic refresh
-interval. Catch-up refreshes use the same post-refresh cooldown as automatic
-refreshes, so an empty cached load cannot start repeated catch-up refreshes
-immediately after a backend refresh finished.
-
-A successful derived refresh also backfills the live Wi-Fi Scan and BLE Scan
-tables from the Wi-Fi/Bluetooth compatibility view. This keeps those scan rows
-current when the browser missed live events while the collectors and raw logs
-kept running.
-
-While a derived refresh is running, the browser polls `/derived_views/status`
-and shows the numbered backend phase in the status strip. Use the same phase
-numbers in `runtime/logs/skannr.log` when debugging a long refresh (phase and
-timing lines are DEBUG-level — start with `--debug` or `log_level: DEBUG`):
-
-- Phase 1/2, Subject History: fold new collector JSONL bytes into compact
-  per-collector subject state and the collector-neutral subject cache.
-- Phase 2/2, Insights analysis and Reports: derive tactical observations and
-  the ranked operator-facing intelligence summary from Subject History.
-
-If refresh appears stuck, check which phase is still running and compare its
-elapsed time with the previous completed phase lines in `runtime/logs/skannr.log`.
-Normal derived-bundle loads also check `/derived_views/status` first. If the
-backend is already in one of these phases, the browser waits for that refresh
-to finish before loading `/derived_views`, so it does not render an older cached
-bundle with a stale refreshed timestamp.
-
-The BLE Scan table is a live/recent view. The browser periodically repaints it
-so devices age out after `ui.bluetooth_live_recent_sec` even if no new BLE event
-arrives after the client wakes from sleep. Subject History and the
-Wi-Fi/Bluetooth compatibility view include numeric epoch fields next to display
-timestamps, so recent filtering and duration math do not depend on the browser
-interpreting Pi-local timestamp strings. Displayed timestamps remain the strings
-generated by the Skannr host.
-
-Manual or automatic refresh of any derived tab refreshes the whole derived bundle
-in dependency order:
-
-1. Subject History from compact Device History plus new direct collector JSONL
-   bytes
-2. Wi-Fi/Bluetooth compatibility view from Subject History
-3. history-based Insights and Reports
-
-Subject History and the Wi-Fi/Bluetooth compatibility view are materialized
-summaries with JSONL checkpoints. Direct collectors keep compact per-collector
-state files under `runtime/logs/device_history/subject_history_direct_*.json`;
-those files store compact history rows, not every retained raw observation.
-After the first build, refresh normally reads only new collector raw-log bytes,
-not all old logs again. Live Findings may
-still be written under `runtime/logs/findings` for audit/debugging, but retained
-Findings JSONL is not a durable upstream for derived Insights or Reports.
+The current dashboard still exposes some older derived views separately for
+compatibility. They are built from the shared History data and are not separate
+raw-data stores. History and evidence endpoints are the query layer for further
+time-window summaries and cross-collector exploration.
 
 Reports keeps a visible Type column for broad report families such as pattern,
 security, presence, signal, new-device, behavior, identity, collector, and
@@ -1380,7 +1327,8 @@ privilege to change Wi-Fi interface mode, usually root or equivalent
 service can do the same thing. After changing `~/.config/skannr/collectors/wifi_monitor.yaml`,
 restart Skannr and then check `iw dev` for the created monitor interface.
 
-For setup debugging, check `runtime/logs/skannr.log` or `journalctl -u skannr`.
+For setup debugging, check `~/.config/skannr/runtime/logs/skannr.log` or
+`journalctl -u skannr`.
 Useful lines look like:
 
 ```text
@@ -1723,8 +1671,10 @@ url: http://127.0.0.1:8080/data/aircraft.json
 ```
 
 When `manage_decoder: true` and `decoder_output_dir` is blank, Skannr writes
-dump1090/readsb JSON files under `runtime/logs/adsb_decoder/`. Skannr's own raw
-event audit remains separate under `runtime/logs/adsb/YYYY-MM-DD.jsonl`. The
+dump1090/readsb JSON files under
+`~/.config/skannr/runtime/logs/adsb_decoder/` by default. In filesystem mode,
+Skannr's own raw event audit remains separate under
+`~/.config/skannr/runtime/logs/adsb/YYYY-MM-DD.jsonl`. The
 default decoder arguments are selected from the executable: `dump1090*` uses
 `--device-index {device_index}`, while `readsb` uses
 `--device-type rtlsdr --device {device_index}`. If the local decoder
@@ -1840,7 +1790,8 @@ latitude/longitude in process memory for proximity features and emits only
 coordinate-free GPS status events. Observer coordinates are not persisted by
 default. Set `store_observer_track: true` only when you want observer samples in
 Remote ID event/history records; each materialized aircraft track keeps at most
-24 samples, and raw JSONL follows the configured retention period. Set
+24 samples. SQLite observer events follow SQLite event retention; if the
+filesystem backend is selected, its raw JSONL follows filesystem retention. Set
 `enabled: false` to stop location collection. If GPSD was installed only for
 Skannr, `sudo systemctl disable --now gpsd.socket gpsd.service` stops and
 disables the socket and service. Leave them enabled if another local program

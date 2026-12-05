@@ -1,0 +1,25 @@
+# Alternate SQLite configuration template. If used from
+# ~/.config/skannr/skannr-nextgen.yaml, runtime data resolves under
+# ~/.config/skannr/runtime/ (or $XDG_CONFIG_HOME/skannr/runtime/).
+skannr:
+  listeners:
+    - "0.0.0.0:5004"
+    - "[::]:5006"
+  log_level: INFO
+
+persistence:
+  backend: sqlite
+  # Filesystem artifacts and SQLite state resolve under the config directory.
+  filesystem:
+    log_dir: runtime/logs
+  sqlite:
+    db_path: runtime/skannr.sqlite3
+    busy_timeout_sec: 5
+    ble_sightings_enabled: true
+    gpsd_sample_interval_sec: 15
+    retention_days: 30
+    collector_retention_days:
+      ble: 8
+      wifi: 8
+      wifi_monitor: 8
+      lan: 8

@@ -40,9 +40,20 @@ class GPSDCollector(BaseCollector):
     def __init__(self, config, bus):
         super().__init__(config, bus)
         self.last_fix = None
+        self._latest_fix_full = None
         self.last_fix_received_epoch = None
         self._last_status_signature = None
         self._writer = None
+        self._last_history_sample_epoch = None
+
+    def history_track_enabled(self):
+        """Persist GPS fixes only in SQLite and with observer-track opt-in."""
+        global_config = self.config.get("_global_config") or {}
+        persistence = global_config.get("persistence") or {}
+        return (
+            persistence.get("backend") == "sqlite"
+            and bool(self.config.get("store_observer_track", False))
+        )
 
     def endpoint(self):
         """Return validated GPSD host and port settings."""
@@ -114,7 +125,8 @@ class GPSDCollector(BaseCollector):
                     if not message:
                         continue
                     if message.get("class") == "TPV":
-                        self.consume_tpv(message)
+                        if self.consume_tpv(message):
+                            await self.emit_history_fix_if_due()
                     now = asyncio.get_running_loop().time()
                     if now - last_status_emit >= status_interval:
                         await self.emit_status()
@@ -224,6 +236,7 @@ class GPSDCollector(BaseCollector):
             self.clear_fix()
             self.warning = "GPSD returned an invalid position fix."
             return False
+        self._latest_fix_full = dict(fix)
         self.last_fix = {key: value for key, value in fix.items() if key not in (
             "latitude", "longitude"
         )}
@@ -235,8 +248,47 @@ class GPSDCollector(BaseCollector):
     def clear_fix(self):
         """Remove this provider's latest in-memory location fix."""
         clear_observer_location("gpsd")
+        self._latest_fix_full = None
         self.last_fix = None
         self.last_fix_received_epoch = None
+
+    async def emit_history_fix_if_due(self):
+        """Store a time-spaced observer-track fix when SQLite tracking is on."""
+        if not self.history_track_enabled() or not self._latest_fix_full:
+            return
+        fix = self._latest_fix_full
+        received_epoch = float(fix.get("received_epoch") or now_epoch())
+        try:
+            interval = max(
+                1.0,
+                float(
+                    (self.config.get("_global_config") or {})
+                    .get("persistence", {})
+                    .get("sqlite", {})
+                    .get("gpsd_sample_interval_sec", 15)
+                ),
+            )
+        except (TypeError, ValueError):
+            interval = 15.0
+        if (
+            self._last_history_sample_epoch is not None
+            and received_epoch - self._last_history_sample_epoch < interval
+        ):
+            return
+        self._last_history_sample_epoch = received_epoch
+        position_epoch = fix.get("gps_time_epoch") or received_epoch
+        sample = {
+            "latitude": fix["latitude"],
+            "longitude": fix["longitude"],
+            "position_time_epoch": position_epoch,
+            "fix_received_epoch": received_epoch,
+            "fix_mode": fix.get("fix_mode"),
+            "source": "gpsd",
+        }
+        for key in ("accuracy_m", "altitude_m", "speed_mps", "course_deg"):
+            if key in fix:
+                sample[key] = fix[key]
+        await self.emit("gps_fix", sample)
 
     async def emit_status(self):
         """Publish low-rate fix health without publishing coordinates or track."""

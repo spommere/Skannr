@@ -4,10 +4,13 @@
 /runtime/
 /CLAUDE.md
 /HANDOFF.md
-/VERSION_PLAN.md
 /VERSION_HISTORY.md
 /testscripts/
-/validation/
+/validation/*
+!/validation/
+!/validation/skannr_regression_test.py
+!/validation/validate_collector_contract.py
+/validation/skannr_regression_test.cfg
 /refresh_redesign.md
 
 # Python caches.

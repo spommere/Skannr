@@ -1,9 +1,9 @@
 """Wi-Fi/BLE observation post-processor for Subject History.
 
-Raw logs are the audit trail, but the dashboard should not reread hundreds of
-thousands of raw rows on every startup or Refresh click. This post-processor
-folds raw Wi-Fi/BLE events into compact summaries and then advances those
-summaries from saved byte offsets on later refreshes.
+Retained events are the audit trail, but the dashboard should not reread
+hundreds of thousands of raw rows on every startup or Refresh click. This
+post-processor folds Wi-Fi/BLE events into compact summaries and then advances
+those summaries from saved database cursors or filesystem byte offsets.
 """
 
 import copy
@@ -21,6 +21,7 @@ from .log_utils import (
     event_in_window,
     format_epoch,
     has_jsonl_checkpoint,
+    load_json_state,
     now_epoch,
     record_time_epoch,
     read_incremental_jsonl_events,
@@ -1397,20 +1398,19 @@ class WiFiBLEPostprocessor:
         """Load the durable device-history file if it exists."""
         started = time.monotonic()
         try:
-            with open(self.state_path, "r", encoding="utf-8") as fh:
-                loaded = json.load(fh)
-                self.sanitize_bluetooth_names(loaded)
-                bluetooth = (loaded.get("ble") or loaded.get("bluetooth") or {})
-                devices = bluetooth.get("devices") or []
-                logging.debug(
-                    "device_history persisted load and sanitize finished "
-                    "elapsed=%.2fs ble_devices=%s",
-                    time.monotonic() - started,
-                    len(devices),
-                )
-                return loaded
-        except FileNotFoundError:
-            return None
+            loaded = load_json_state(self.state_path)
+            if loaded is None:
+                return None
+            self.sanitize_bluetooth_names(loaded)
+            bluetooth = (loaded.get("ble") or loaded.get("bluetooth") or {})
+            devices = bluetooth.get("devices") or []
+            logging.debug(
+                "device_history persisted load and sanitize finished "
+                "elapsed=%.2fs ble_devices=%s",
+                time.monotonic() - started,
+                len(devices),
+            )
+            return loaded
         except Exception:
             return None
 

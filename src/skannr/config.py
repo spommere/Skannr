@@ -1,8 +1,8 @@
 """Configuration loading for global and collector-specific settings.
 
-Global settings live in config/skannr.yaml. Collector-specific settings live in
-config/collectors/*.yaml, then get merged into config["collectors"] so the rest
-of the runtime can treat all settings as one dictionary.
+Global settings live in ~/.config/skannr/skannr.yaml. Collector-specific
+settings live in ~/.config/skannr/collectors/*.yaml, then get merged into
+config["collectors"] so the runtime can treat all settings as one dictionary.
 """
 
 import copy
@@ -12,18 +12,18 @@ import yaml
 
 from .collectors import detect_collector_hardware
 from .log_utils import normalize_retention_days
-from .paths import CONFIG_COLLECTORS_DIR, PROJECT_ROOT
+from .paths import CONFIG_COLLECTORS_DIR, CONFIG_DIR, OLD_CONFIG_DIR, PROJECT_ROOT
 
 # These defaults make a fresh Skannr checkout runnable without a config
-# file. load_config() writes them only when config/skannr.yaml does not exist,
-# then overlays any user edits in memory on later runs.
+# file. load_config() writes them only when the local skannr.yaml does not
+# exist, then overlays any user edits in memory on later runs.
 DEFAULT_CONFIG = {
     "skannr": {
         "listeners": ["127.0.0.1:5004"],
         "log_level": "INFO",
     },
     "persistence": {
-        "backend": "filesystem",
+        "backend": "sqlite",
         "filesystem": {
             "log_dir": "runtime/logs",
             "retention_days": 30,
@@ -32,6 +32,19 @@ DEFAULT_CONFIG = {
                 "wifi": 3,
                 "wifi_monitor": 3,
                 "lan": 3,
+            },
+        },
+        "sqlite": {
+            "db_path": "runtime/skannr.sqlite3",
+            "busy_timeout_sec": 5,
+            "ble_sightings_enabled": True,
+            "gpsd_sample_interval_sec": 15,
+            "retention_days": 30,
+            "collector_retention_days": {
+                "ble": 8,
+                "wifi": 8,
+                "wifi_monitor": 8,
+                "lan": 8,
             },
         },
     },
@@ -384,6 +397,19 @@ def project_dir_for_config(path):
     return directory or PROJECT_ROOT
 
 
+def runtime_storage_root_for_config(path):
+    """Return the directory that owns relative runtime data paths.
+
+    Normal and custom configs keep runtime data beside the config file. The
+    pre-0.3.5 repository config is the exception: its runtime data lives in the
+    current XDG config directory rather than back in the repository.
+    """
+    directory = os.path.dirname(os.path.abspath(path))
+    if os.path.abspath(directory) == os.path.abspath(OLD_CONFIG_DIR):
+        return CONFIG_DIR
+    return directory or CONFIG_DIR
+
+
 def collector_config_dir(config_path):
     """Return the directory containing per-collector YAML files.
 
@@ -439,7 +465,7 @@ def detect_hardware(config):
 
 
 def load_config(path):
-    """Load config/skannr.yaml, apply defaults, and refresh runtime probes."""
+    """Load the main config, apply defaults, and refresh runtime probes."""
     config_path = os.path.abspath(path)
     config = copy.deepcopy(DEFAULT_CONFIG)
     if os.path.exists(path):
@@ -462,9 +488,8 @@ def load_config(path):
         loaded.pop("collectors", None)
         deep_update(config, loaded)
     else:
-        # Only create config/skannr.yaml on a fresh checkout. Existing files are
-        # never rewritten on startup, which preserves user comments and
-        # formatting.
+        # Only create the main config when it is missing. Existing files are
+        # never rewritten on startup, preserving user comments and formatting.
         config["collectors"] = load_collector_configs(path)
         detect_hardware(config)
         save_config(path, config)
@@ -487,15 +512,39 @@ def load_config(path):
         )
         for collector, days in collector_retention.items()
     }
-    # Keep the project/config location in memory only. Relative paths such as
-    # runtime/logs should follow the project root, not whatever directory
-    # started Python.
+    sqlite_config = config["persistence"].get("sqlite") or {}
+    if not isinstance(sqlite_config, dict):
+        raise ValueError("persistence.sqlite must be a mapping")
+    sqlite_config["retention_days"] = normalize_retention_days(
+        sqlite_config.get("retention_days"), 30
+    )
+    sqlite_retention = sqlite_config.get("collector_retention_days") or {}
+    if not isinstance(sqlite_retention, dict):
+        raise ValueError(
+            "persistence.sqlite.collector_retention_days must be a mapping"
+        )
+    sqlite_config["collector_retention_days"] = {
+        str(collector): normalize_retention_days(
+            days, sqlite_config["retention_days"]
+        )
+        for collector, days in sqlite_retention.items()
+    }
+    config["persistence"]["sqlite"] = sqlite_config
+    # Keep project and runtime roots in memory only. Runtime data belongs next
+    # to the active config (normally ~/.config/skannr/runtime), not in the
+    # source checkout or whichever directory started Python.
     config["_config_path"] = config_path
     config["_project_dir"] = project_dir_for_config(config_path)
+    config["_runtime_storage_root"] = runtime_storage_root_for_config(config_path)
     log_dir = config["persistence"]["filesystem"].get("log_dir", "runtime/logs")
     if not os.path.isabs(log_dir):
         config["persistence"]["filesystem"]["log_dir"] = os.path.abspath(
-            os.path.join(config["_project_dir"], log_dir)
+            os.path.join(config["_runtime_storage_root"], log_dir)
+        )
+    db_path = sqlite_config.get("db_path") or "runtime/skannr.sqlite3"
+    if not os.path.isabs(db_path):
+        sqlite_config["db_path"] = os.path.abspath(
+            os.path.join(config["_runtime_storage_root"], db_path)
         )
     detect_hardware(config)
     return config
@@ -513,6 +562,7 @@ def save_config(path, config):
     saved.pop("collectors", None)
     saved.pop("_config_path", None)
     saved.pop("_project_dir", None)
+    saved.pop("_runtime_storage_root", None)
     with open(path, "w", encoding="utf-8") as fh:
         yaml.safe_dump(saved, fh, sort_keys=False, width=1000)
     ensure_owner(path)

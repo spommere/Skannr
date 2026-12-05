@@ -41,6 +41,7 @@ from .collectors.rayhunter import clean_rayhunter_data, clean_rayhunter_field
 from .config import load_config
 from .wifi_ble_postprocessor import WiFiBLEPostprocessor
 from .findings import FindingsEngine
+from .history_query import HistoryQueryError, HistoryQueryService
 from .history_analysis import HistoryAnalyzer, save_analysis
 from .identity_policy import (
     bluetooth_group_label as identity_bluetooth_group_label,
@@ -53,15 +54,19 @@ from .identity_policy import (
 from .log_utils import (
     cleanup_orphaned_temp_files,
     current_jsonl_checkpoint,
+    load_json_state,
     has_jsonl_checkpoint,
     now_epoch,
     record_time_epoch,
     resolve_window_days as resolve_log_window_days,
     save_json_atomic,
+    set_sqlite_event_store,
+    sqlite_event_store,
     timestamp_epoch,
     view_window_options,
     window_metadata,
 )
+from .location import current_observer_location
 from .notifications import pushover_enabled, send_pushover_alert
 from .paths import (
     CONFIG_COLLECTORS_DIR,
@@ -69,6 +74,7 @@ from .paths import (
     CONFIG_PATH,
     DATA_COLLECTORS_DIR,
     OLD_CONFIG_DIR,
+    RUNTIME_LOG_DIR,
     STATIC_DIR,
     VERSION_PATH,
     ensure_owner,
@@ -504,7 +510,7 @@ def llm_analyze():
 
 @app.route("/llm/generate-skir", methods=["POST"])
 def llm_generate_skir():
-    """Generate a Skannr Intelligence Report from the current report bundle."""
+    """Generate SKIR from the current History source of truth."""
     loop = runtime.get("loop")
     action = action_by_key("llm")
     if not loop or not action:
@@ -513,7 +519,18 @@ def llm_generate_skir():
     llm_config = (config.get("collectors") or {}).get("llm") or {}
     if not llm_config.get("generate_skir"):
         return {"ok": False, "error": "SKIR generation is not enabled"}, 400
-    future = asyncio.run_coroutine_threadsafe(action.generate_skir(), loop)
+    skir_inputs = {}
+    if getattr(runtime.get("persistence"), "name", None) == "sqlite":
+        try:
+            skir_inputs = HistoryQueryService(runtime["persistence"]).skir_inputs(
+                window_days=7
+            )
+        except Exception:
+            logging.exception("Unable to build SQLite History input for SKIR")
+            return {"ok": False, "error": "Unable to prepare SKIR History input"}, 500
+    future = asyncio.run_coroutine_threadsafe(
+        action.generate_skir(**skir_inputs), loop
+    )
     try:
         result = future.result(timeout=300)
     except TimeoutError:
@@ -827,6 +844,146 @@ def subject_history():
     """Return normalized collector subjects for the selected view window."""
     window_days = requested_window_days()
     return derived_bundle_section("subject_history", window_days)
+
+
+def history_v2_response(callback):
+    """Serve a bounded SQLite History query with JSON-shaped errors."""
+    persistence = runtime.get("persistence")
+    if getattr(persistence, "name", None) != "sqlite":
+        return json_response(
+            {"ok": False, "error": "History v2 requires the SQLite backend"},
+            status=409,
+        )
+    try:
+        return json_response(callback(HistoryQueryService(persistence)))
+    except HistoryQueryError as exc:
+        return json_response({"ok": False, "error": str(exc)}, status=400)
+    except Exception as exc:
+        logging.exception("SQLite History query failed")
+        return json_response({"ok": False, "error": str(exc)}, status=500)
+
+
+@app.route("/history/v2/subjects", methods=["GET"])
+def history_v2_subjects():
+    """Return compact SQLite-backed Subject summaries for a date range."""
+    return history_v2_response(
+        lambda service: {
+            "subjects": service.subjects(
+                since=request.args.get("since"),
+                until=request.args.get("until"),
+                collectors=request.args.get("collector"),
+                limit=request.args.get("limit", 1000),
+            )
+        }
+    )
+
+
+@app.route("/history/v2/status", methods=["GET"])
+def history_v2_status():
+    """Report whether the SQLite History read model is available."""
+    return history_v2_response(
+        lambda service: {
+            "enabled": True,
+            "backend": "sqlite",
+            "query_mode": "on_demand",
+        }
+    )
+
+
+@app.route("/history/v2/activity", methods=["GET"])
+def history_v2_activity():
+    """Return compact, bounded event summaries for the selected History range."""
+    return history_v2_response(
+        lambda service: {
+            "activity": service.activity(
+                since=request.args.get("since"),
+                until=request.args.get("until"),
+                limit=request.args.get("limit", 200),
+            )
+        }
+    )
+
+
+@app.route("/history/v2/summary", methods=["GET"])
+def history_v2_summary():
+    """Return collector and event-type volume summaries for History."""
+    return history_v2_response(
+        lambda service: service.collector_summary(
+            since=request.args.get("since"),
+            until=request.args.get("until"),
+            limit=request.args.get("limit", 500),
+        )
+    )
+
+
+@app.route("/history/v2/subject", methods=["GET"])
+def history_v2_subject_evidence():
+    """Return bounded underlying evidence for a selected Subject identifier."""
+    return history_v2_response(
+        lambda service: service.subject_evidence(
+            namespace=request.args.get("namespace"),
+            value=request.args.get("value"),
+            since=request.args.get("since"),
+            until=request.args.get("until"),
+            limit=request.args.get("limit", 500),
+            before_timestamp_epoch=request.args.get("before_timestamp_epoch"),
+            before_event_id=request.args.get("before_event_id"),
+        )
+    )
+
+
+@app.route("/history/v2/event", methods=["GET"])
+def history_v2_event_evidence():
+    """Return one event payload for an explicit map/correlation drilldown."""
+    return history_v2_response(
+        lambda service: service.event_evidence(request.args.get("event_id"))
+    )
+
+
+@app.route("/history/v2/map", methods=["GET"])
+def history_v2_map_points():
+    """Return compact event and observer map points with roles preserved."""
+    return history_v2_response(
+        lambda service: {
+            "points": service.map_points(
+                since=request.args.get("since"),
+                until=request.args.get("until"),
+                roles=request.args.get("role"),
+                limit=request.args.get("limit", 5000),
+            )
+        }
+    )
+
+
+@app.route("/history/v2/correlations/same-identifier", methods=["GET"])
+def history_v2_same_identifier():
+    """Return exact normalized identifier values present in multiple collectors."""
+    return history_v2_response(
+        lambda service: {
+            "correlations": service.same_identifier(
+                since=request.args.get("since"),
+                until=request.args.get("until"),
+                limit=request.args.get("limit", 1000),
+            )
+        }
+    )
+
+
+@app.route("/history/v2/correlations/coincident", methods=["GET"])
+def history_v2_coincident():
+    """Return cross-collector positions close in both time and distance."""
+    return history_v2_response(
+        lambda service: {
+            "correlations": service.coincident(
+                since=request.args.get("since"),
+                until=request.args.get("until"),
+                within_seconds=request.args.get("within_seconds", 120),
+                within_meters=request.args.get("within_meters", 250),
+                point_limit=request.args.get("point_limit", 2000),
+                pair_limit=request.args.get("pair_limit", 500),
+            )
+        }
+    )
 
 
 @app.route("/subject_annotations", methods=["POST"])
@@ -1146,11 +1303,18 @@ def process_bus_event(event):
             and event.get("type") == "gps_status"
         )
     )
+    history_only_event = (
+        (event.get("collector") == "ble" and event.get("type") == "device_sighting")
+        or (event.get("collector") == "gpsd" and event.get("type") == "gps_fix")
+    )
     if persistence and not high_rate_state_event:
         try:
-            persistence.write(event)
+            if not history_only_event or getattr(persistence, "name", None) == "sqlite":
+                persistence.write(persistence_event_for_storage(event, persistence))
         except Exception as exc:
             logging.exception("failed to persist event: %s", exc)
+    if history_only_event:
+        return
     record_live_observation(event)
     runtime["event_log"].appendleft(event)
     broadcast("skannr_event", event)
@@ -1191,6 +1355,56 @@ def process_bus_event(event):
         collector_statuses(),
     )
     broadcast("system_status", system_status())
+
+
+def persistence_event_for_storage(event, persistence):
+    """Attach opted-in observer GPS evidence to local SQLite observations."""
+    if getattr(persistence, "name", None) != "sqlite":
+        return event
+    config = runtime.get("config") or {}
+    gpsd = ((config.get("collectors") or {}).get("gpsd") or {})
+    if not bool(gpsd.get("store_observer_track", False)):
+        return event
+    collector = str((event or {}).get("collector") or "")
+    event_type = str((event or {}).get("type") or "")
+    observation_types = {
+        "ble": {"device_sighting"},
+        "wifi": {"ap_beacon"},
+        "wifi_monitor": {
+            "probe_request",
+            "association_seen",
+            "disassoc_seen",
+            "deauth_seen",
+        },
+        "bt_classic": {"classic_device_seen", "classic_device_updated"},
+        "rtl433": {"rtl433_event"},
+        "lan": {"lan_device_seen", "lan_device_changed"},
+        "remote_id": {"remote_id_observation"},
+        "adsb": {"adsb_aircraft"},
+    }
+    if event_type not in observation_types.get(collector, set()):
+        return event
+    observer = current_observer_location()
+    if not observer:
+        return event
+    stored = copy.deepcopy(event)
+    data = stored.get("data")
+    if not isinstance(data, dict):
+        data = {}
+        stored["data"] = data
+    data.update(
+        {
+            "observer_latitude": observer["latitude"],
+            "observer_longitude": observer["longitude"],
+            "observer_time_epoch": observer.get("gps_time_epoch")
+            or observer.get("received_epoch"),
+            "observer_source": observer.get("source") or "gpsd",
+            "observer_age_sec": observer.get("age_sec"),
+        }
+    )
+    if observer.get("accuracy_m") is not None:
+        data["observer_accuracy_m"] = observer["accuracy_m"]
+    return stored
 
 
 def submit_alert_notification(alert_event):
@@ -1843,11 +2057,11 @@ def configured_log_dir():
     config = runtime.get("config") or {}
     persistence = config.get("persistence", {})
     filesystem = persistence.get("filesystem", {})
-    log_dir = filesystem.get("log_dir", "runtime/logs")
+    log_dir = filesystem.get("log_dir") or RUNTIME_LOG_DIR
     if os.path.isabs(log_dir):
         return log_dir
-    project_dir = config.get("_project_dir") or os.getcwd()
-    return os.path.abspath(os.path.join(project_dir, log_dir))
+    runtime_root = config.get("_runtime_storage_root") or CONFIG_DIR
+    return os.path.abspath(os.path.join(runtime_root, log_dir))
 
 
 def read_findings_history(window_days):
@@ -2249,7 +2463,7 @@ def build_derived_views_unlocked(window_days="default", force=False):
 
     A normal page load must be cheap: it reads persisted summaries or returns
     empty placeholders. The Refresh button is the explicit materialization path
-    that folds in only JSONL bytes not already covered by saved checkpoints.
+    that folds in only events not covered by saved cursors or file checkpoints.
     """
     window_days = resolve_window_days(window_days)
     started = time.monotonic()
@@ -2472,7 +2686,7 @@ def refresh_stale_cached_dependents(window_days):
 
 
 def refresh_pending_raw_logs(window_days):
-    """Run a real refresh when cached Subject History is behind raw JSONL logs."""
+    """Refresh when cached Subject History is behind retained collector events."""
     with runtime["derived_cache_lock"]:
         history = runtime.get("subject_history") or {}
     if not subject_history_has_pending_jsonl(history):
@@ -2684,7 +2898,7 @@ def _startup_prune_device_history():
 
 
 def start_device_history_worker():
-    """Start the background compact Device History updater when configured."""
+    """Start the incremental Device History updater when configured."""
     interval = device_history_update_interval_sec()
     if interval <= 0:
         logging.info("device_history background updater disabled")
@@ -2719,7 +2933,7 @@ def derived_refresh_scheduler_loop(interval_sec):
     they never collide.
     """
     logging.info("derived refresh scheduler started interval_sec=%s", interval_sec)
-    # Short grace period so collectors produce initial JSONL before the
+    # Short grace period so collectors produce initial events before the
     # first rebuild.
     first_wait = min(30, interval_sec // 2)
     if sleep_until_shutdown(first_wait):
@@ -2935,6 +3149,33 @@ def checkpoint_pending_stats(previous, current):
     pending_by_collector = {}
     pending_files = 0
     pending_bytes = 0
+    if (current or {}).get("backend") == "sqlite":
+        store = sqlite_event_store()
+        if store is None:
+            return {
+                "pending": False,
+                "pending_bytes": 0,
+                "pending_files": 0,
+                "pending_by_collector": {},
+            }
+        for collector in current_collectors:
+            old = (previous_collectors.get(collector) or {}).get("sqlite") or {}
+            stats = store.event_delta_stats(collector, old.get("event_id") or 0)
+            if stats["events"] <= 0:
+                continue
+            pending_by_collector[collector] = {
+                "bytes": stats["bytes"],
+                "events": stats["events"],
+                "files": 1,
+            }
+            pending_bytes += stats["bytes"]
+            pending_files += 1
+        return {
+            "pending": pending_bytes > 0,
+            "pending_bytes": pending_bytes,
+            "pending_files": pending_files,
+            "pending_by_collector": pending_by_collector,
+        }
     for collector, files in current_collectors.items():
         previous_files = previous_collectors.get(collector) or {}
         collector_bytes = 0
@@ -4614,11 +4855,7 @@ def save_alert_state(force=False):
 
 def read_json_file(path):
     """Best-effort JSON file read for cached derived summaries."""
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return None
+    return load_json_state(path)
 
 
 def save_json_file(path, payload):
@@ -5334,7 +5571,7 @@ def backfill_missing_snapshots():
     snapshot_dir = os.path.join(configured_log_dir(), "sh_snapshots")
     started = time.monotonic()
     try:
-        existing = load_snapshots(snapshot_dir) if os.path.isdir(snapshot_dir) else {}
+        existing = load_snapshots(snapshot_dir)
     except OSError:
         existing = {}
 
@@ -5368,11 +5605,7 @@ def backfill_missing_snapshots():
 
     snapshots = {}
     for hour_epoch in missing:
-        expected_file = time.strftime(
-            "snapshot_%Y-%m-%dT%H:%M.json", time.localtime(hour_epoch)
-        )
-        expected_path = os.path.join(snapshot_dir, expected_file)
-        if os.path.isfile(expected_path):
+        if hour_epoch in existing:
             continue
 
         snap = build_snapshot_from_sh(sh_dict, hour_epoch=hour_epoch)
@@ -5423,13 +5656,8 @@ def _save_hourly_snapshot(subject_display):
         # is the END of the hour: "09:00" = data from 08:00–08:59.
         # The first refresh after 09:00 creates the 09:00 snapshot.
         hour_epoch = now - (now % 3600)
-        # Skip if this hour already has a snapshot (check by filename:
-        # "snapshot_2026-06-28T16:00.json" encodes the hour label).
-        expected = time.strftime(
-            "snapshot_%Y-%m-%dT%H:%M.json", time.localtime(hour_epoch)
-        )
-        expected_path = os.path.join(snapshot_dir, expected)
-        if os.path.isfile(expected_path):
+        # SQLite mode reads the snapshot index from the state_documents table.
+        if hour_epoch in load_snapshots(snapshot_dir):
             return
         snap = build_snapshot_from_sh(subject_display, hour_epoch=hour_epoch)
         save_snapshots({hour_epoch: snap}, snapshot_dir, retention_hours=snapshot_retention_hours())
@@ -5987,13 +6215,32 @@ def main():
     if migration_msg:
         logging.warning("Config migration: %s", migration_msg)
     _migrate_ui_config_keys(config)
-    load_alert_state()
     log_aprsis_config_summary(config)
     runtime["persistence"] = load_persistence(config)
+    set_sqlite_event_store(runtime["persistence"])
+    load_alert_state()
     bootstrap_findings()
-    # Seed recent device identities from the materialized summary so a restart
-    # does not classify every visible AP/BLE device as newly observed.
-    runtime["findings"].seed_device_history(load_cached_device_history(None))
+    # Seed device identities from the compact summary on every backend. In
+    # SQLite mode, read the stored view first; if this is a fresh database with
+    # imported events but no materialized view yet, build it once before
+    # collectors start so existing devices are not classified as new.
+    device_history_seed = load_cached_device_history(None)
+    if (
+        getattr(runtime["persistence"], "name", None) == "sqlite"
+        and (
+            not isinstance(device_history_seed, dict)
+            or device_history_seed.get("empty")
+        )
+    ):
+        try:
+            device_history_seed = update_compact_device_history(
+                reason="startup-findings-seed"
+            ) or device_history_seed
+        except Exception:
+            logging.exception(
+                "Unable to build startup device history seed; continuing without it"
+            )
+    runtime["findings"].seed_device_history(device_history_seed)
 
     signal.signal(signal.SIGINT, stop_runtime)
     signal.signal(signal.SIGTERM, stop_runtime)

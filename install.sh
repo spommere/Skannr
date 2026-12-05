@@ -20,7 +20,14 @@ Usage: ./install.sh
 
 Installs Skannr Python dependencies and creates ~/.config/skannr/ from
 config.example/ when ~/.config/skannr/skannr.yaml does not exist. On fresh
-config it applies precheck.yaml, installs Python dependencies, runs
+config the example selects SQLite at runtime/skannr.sqlite3 relative to the
+config directory (normally ~/.config/skannr/runtime/skannr.sqlite3). Existing
+configuration is preserved, including its selected persistence backend and
+existing JSONL data. Runtime data defaults under the config directory's
+runtime/ subdirectory. SQLite support is checked in the system and virtualenv
+Python interpreters; no separate SQLite OS package is installed by this script.
+The database is initialized when Skannr first starts. On fresh config the
+installer applies precheck.yaml, installs Python dependencies, runs
 scripts/skannr_postcheck.py to write postcheck.yaml, then applies the
 final postcheck enabled flags. Existing config is not rewritten.
 Optional system tools are reported by scripts/skannr_precheck.py and
@@ -67,6 +74,17 @@ fi
 echo "Using Python $VERSION: $PYTHON_BIN"
 echo "Using requirements: $REQUIREMENTS"
 
+if ! "$PYTHON_BIN" -c '
+import sqlite3
+connection = sqlite3.connect(":memory:")
+connection.execute("SELECT sqlite_version()")
+print("SQLite {} available".format(sqlite3.sqlite_version))
+connection.close()
+'; then
+  echo "This Python build does not provide a working sqlite3 module; Skannr requires SQLite support." >&2
+  exit 1
+fi
+
 if [ ! -f "$CONFIG_FILE" ]; then
   if [ -d "$CONFIG_EXAMPLE_DIR" ]; then
     if [ -d "$CONFIG_DIR" ]; then
@@ -91,8 +109,8 @@ if [ "$FRESH_CONFIG" -eq 1 ]; then
     echo
     echo "Running install-time collector precheck"
     if ! "$PYTHON_BIN" "$ROOT_DIR/scripts/skannr_precheck.py" --output "$PRECHECK_FILE"; then
-      echo "Precheck failed (exit $?) -- continuing install." >&2
-      echo "Run 'python3 scripts/skannr_precheck.py' after install to diagnose." >&2
+      echo "Precheck failed; review the reported issue above and rerun install.sh." >&2
+      exit 1
     fi
   fi
   if [ -f "$PRECHECK_FILE" ]; then
@@ -121,6 +139,8 @@ fi
 echo
 echo "Python dependencies installed in $VENV_DIR"
 echo "Install optional system collector tools separately if needed."
+echo "Fresh installs use SQLite; existing persistence settings and JSONL data are left unchanged."
+echo "Runtime data defaults under $CONFIG_DIR/runtime"
 echo "Run scripts/skannr_precheck.py again after installing tools, then rerun install.sh on a fresh config or edit ~/.config/skannr/collectors/*.yaml manually."
 echo
 echo "Config lives at $CONFIG_DIR"

@@ -6,7 +6,34 @@ pre-1.0:
 - `0.1.x`: bug fixes and documentation updates
 - `0.2.x`: meaningful feature additions or data format changes
 - `0.3.x`: architecture and collector data-flow changes
+- `0.4.x`: SQLite persistence, queryable history, and storage migrations
 - `1.0.0`: stable operator-facing behavior and config/log compatibility
+
+## 0.4.0 - 2026-12-04
+
+- **SQLite persistence.** SQLite is now the default local store for all
+  collectors, under `~/.config/skannr/runtime/skannr.sqlite3` by default.
+  Indexed event, identifier, and location tables support bounded
+  time-range history queries; filesystem JSONL persistence remains available
+  as an explicit compatibility backend.
+- **History query layer.** Added indexed exact-identifier matching and
+  time-and-location coincidence candidates with evidence provenance. These are
+  deterministic evidence queries; they do not merge Subjects or infer identity.
+- **Refresh and stored views.** SQLite-backed refreshes use event cursors and
+  persist generated state documents in the database. The browser continues to
+  receive compact backend responses and does not read the database directly.
+- **Runtime location and legacy import.** Runtime data now defaults to
+  `~/.config/skannr/runtime/`, outside the checkout. Added a resumable importer
+  for retained JSONL events and operator documents, including annotations, SKIR
+  output, and hourly snapshots. Source JSONL files are left intact.
+- **Collector evidence.** SQLite can retain passive BLE sighting samples and
+  opt-in GPSD receiver-track samples. BLE GATT reads remain limited to the
+  explicit Identify operation.
+- **Installer checks.** Fresh configs select SQLite. Install-time and
+  post-install checks verify SQLite support in the system and virtualenv Python
+  interpreters; no separate SQLite package is required.
+- **Validation.** Regression validation passed 188/188 cases in both SQLite
+  and filesystem modes; collector contract validation passed.
 
 ## 0.3.13 - 2026-12-01
 

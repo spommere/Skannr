@@ -1,9 +1,10 @@
-"""Helpers for JSONL log windows, timestamps, and incremental checkpoints.
+"""Helpers for retained-event windows, timestamps, and incremental cursors.
 
 This module is intentionally free of collector-specific logic. Device History,
 Findings, Reports, and the Flask routes all use these helpers so they agree on
-retention windows, timestamp parsing, and how much raw JSONL has already been
-folded into materialized summaries.
+retention windows, timestamp parsing, and which retained events have already
+been folded into materialized summaries. SQLite mode uses event IDs; filesystem
+mode keeps JSONL byte offsets for compatibility.
 """
 
 import json
@@ -14,6 +15,18 @@ import time
 from datetime import datetime
 
 from .paths import ensure_owner
+
+_SQLITE_EVENT_STORE = None
+
+def set_sqlite_event_store(store):
+    """Use SQLite as the source for retained collector-history reads."""
+    global _SQLITE_EVENT_STORE
+    _SQLITE_EVENT_STORE = store if getattr(store, "name", None) == "sqlite" else None
+
+
+def sqlite_event_store():
+    """Return the configured SQLite event source, if enabled."""
+    return _SQLITE_EVENT_STORE
 
 # Control characters that are never valid in JSON (even inside strings).
 # JSON only permits \t (0x09), \n (0x0A), and \r (0x0D).
@@ -70,6 +83,10 @@ def cleanup_orphaned_temp_files(log_dir):
 
 def save_json_atomic(path, payload, pretty=False, fsync=False):
     """Write JSON by replacing the old file only after the new file is complete."""
+    store = sqlite_event_store()
+    if store is not None:
+        store.write_document(os.path.abspath(os.fspath(path)), payload)
+        return
     directory = os.path.dirname(path)
     os.makedirs(directory, exist_ok=True)
     ensure_owner(directory)
@@ -102,6 +119,27 @@ def save_json_atomic(path, payload, pretty=False, fsync=False):
                 os.remove(temp_path)
             except OSError:
                 pass
+
+
+def load_json_state(path, default=None):
+    """Load persisted state from SQLite, or from a file in filesystem mode."""
+    store = sqlite_event_store()
+    if store is not None:
+        value = store.read_document(os.path.abspath(os.fspath(path)))
+        return default if value is None else value
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return default
+
+
+def list_json_state(prefix):
+    """List persisted state under a path prefix when SQLite is active."""
+    store = sqlite_event_store()
+    if store is None:
+        return None
+    return store.list_documents(os.path.abspath(os.fspath(prefix)))
 
 
 def format_epoch(epoch):
@@ -248,7 +286,13 @@ def event_in_window(event, window_days):
 
 
 def read_jsonl_events(log_dir, collector, window_days=None):
-    """Yield parsed events from logs/<collector> filtered by a view window."""
+    """Yield collector events from SQLite or the filesystem backend."""
+    store = sqlite_event_store()
+    if store is not None:
+        since = window_since_epoch(window_days)
+        for record in store.iter_events(collector=collector, since=since):
+            yield record["event"]
+        return
     directory = os.path.join(log_dir, collector)
     if not os.path.isdir(directory):
         return
@@ -272,7 +316,10 @@ def read_jsonl_events(log_dir, collector, window_days=None):
 
 
 def count_jsonl_files(log_dir, collector):
-    """Count retained JSONL files for a collector directory."""
+    """Count available collector history sources for summary metadata."""
+    store = sqlite_event_store()
+    if store is not None:
+        return 1 if store.count_events(collector=collector) else 0
     directory = os.path.join(log_dir, collector)
     if not os.path.isdir(directory):
         return 0
@@ -310,30 +357,49 @@ def record_time_epoch(record, field):
 
 
 def has_jsonl_checkpoint(summary):
-    """Return True when a materialized summary has JSONL file offsets."""
+    """Return True when a summary has a usable storage cursor."""
     checkpoint = (summary or {}).get("checkpoint") or {}
-    return int(checkpoint.get("version") or 0) >= 1 and isinstance(
+    minimum_version = 2 if checkpoint.get("backend") == "sqlite" else 1
+    return int(checkpoint.get("version") or 0) >= minimum_version and isinstance(
         checkpoint.get("collectors"), dict
     )
 
 
 def empty_jsonl_checkpoint():
-    """Create the generic offset-tracking structure for JSONL summaries."""
+    """Create a storage cursor structure for derived-history summaries."""
     epoch = now_epoch()
     timestamp = format_epoch(epoch)
-    return {
-        "version": 1,
+    store = sqlite_event_store()
+    checkpoint = {
+        "version": 2 if store is not None else 1,
         "created_at": timestamp,
         "created_at_epoch": epoch,
         "updated_at": timestamp,
         "updated_at_epoch": epoch,
         "collectors": {},
     }
+    if store is not None:
+        checkpoint["backend"] = "sqlite"
+    return checkpoint
 
 
 def current_jsonl_checkpoint(log_dir, collectors):
-    """Mark current JSONL file ends as already materialized."""
+    """Mark current SQLite event IDs or JSONL file ends as materialized."""
     checkpoint = empty_jsonl_checkpoint()
+    store = sqlite_event_store()
+    if store is not None:
+        cursors = store.current_event_cursors(collectors)
+        checkpoint["collectors"] = {
+            collector: {
+                "sqlite": {
+                    "event_id": event_id,
+                    "offset": event_id,
+                    "size": event_id,
+                }
+            }
+            for collector, event_id in cursors.items()
+        }
+        return checkpoint
     for collector in collectors:
         directory = os.path.join(log_dir, collector)
         files = checkpoint["collectors"].setdefault(collector, {})
@@ -356,7 +422,57 @@ def current_jsonl_checkpoint(log_dir, collectors):
 
 
 def read_incremental_jsonl_events(log_dir, collector, checkpoint, read_stats=None):
-    """Yield JSONL events added after the stored byte offsets."""
+    """Yield events after the stored SQLite ID or JSONL byte offsets."""
+    store = sqlite_event_store()
+    if store is not None:
+        collectors = checkpoint.setdefault("collectors", {})
+        collector_state = collectors.setdefault(collector, {})
+        sqlite_state = collector_state.setdefault("sqlite", {})
+        after_event_id = (
+            int(sqlite_state.get("event_id") or 0)
+            if checkpoint.get("backend") == "sqlite"
+            else 0
+        )
+        stats = None
+        if read_stats is not None:
+            stats = read_stats.setdefault(
+                collector,
+                {
+                    "pending_bytes": 0,
+                    "bytes_read": 0,
+                    "raw_lines": 0,
+                    "decoded_records": 0,
+                    "invalid_lines": 0,
+                    "files": 0,
+                    "max_line_bytes": 0,
+                    "event_types": {},
+                },
+            )
+        for record in store.iter_events(
+            collector=collector, after_event_id=after_event_id
+        ):
+            event = record["event"]
+            event_id = int(record["event_id"])
+            sqlite_state.update(
+                {"event_id": event_id, "offset": event_id, "size": event_id}
+            )
+            if stats is not None:
+                encoded_size = len(json.dumps(event, separators=(",", ":")))
+                stats["pending_bytes"] += encoded_size
+                stats["bytes_read"] += encoded_size
+                stats["raw_lines"] += 1
+                stats["decoded_records"] += 1
+                stats["files"] = 1
+                event_type = str(event.get("type") or event.get("event_type") or "unknown")
+                event_types = stats.setdefault("event_types", {})
+                event_types[event_type] = int(event_types.get(event_type) or 0) + 1
+            yield event
+        epoch = now_epoch()
+        checkpoint["backend"] = "sqlite"
+        checkpoint["version"] = 2
+        checkpoint["updated_at"] = format_epoch(epoch)
+        checkpoint["updated_at_epoch"] = epoch
+        return
     directory = os.path.join(log_dir, collector)
     collector_state = checkpoint.setdefault("collectors", {}).setdefault(collector, {})
     stats = None

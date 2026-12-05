@@ -19,8 +19,9 @@ retry_interval_sec: 5
 status_interval_sec: 5
 stale_after_sec: 10
 
-# Privacy default: do not write observer GPS positions into Remote ID event and
-# history logs. When enabled, each aircraft retains at most 24 observer points;
-# raw JSONL files follow persistence.retention_days. Proximity alerts still work
-# with this disabled.
+# Privacy default: do not write observer GPS positions into history. When
+# enabled with SQLite, Skannr records a timestamped receiver track and adds a
+# fresh observer position to local BLE/Wi-Fi/radio observations. SQLite
+# retention applies; Remote ID also keeps its existing bounded observer samples.
+# Proximity alerts still work with this disabled.
 store_observer_track: false

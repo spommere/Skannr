@@ -1,6 +1,6 @@
 # Skannr Design Document
 
-Version: 0.3.11, 2026-11-24
+Version: 0.4.0, 2026-12-04
 
 ## 1. Overview
 
@@ -25,12 +25,12 @@ The current implementation focuses on:
 - optional NOAA SWPC internet-fed space-weather context
 - optional Ambient Weather personal weather station context
 - optional passive LAN neighbor/default-gateway context
-- deterministic Findings, Insights, Subject History, Alerts, and Reports
-  generated from retained local logs
+- deterministic Findings and Alerts, with collector-neutral History queries
+  and compatibility summaries derived from locally stored observations
 
-Skannr is intentionally small. It uses Flask, a local browser UI, JSONL files,
-and materialized JSON summaries. It does not require a database, message
-broker, or external web assets. Internet access is only needed for collectors
+Skannr uses Flask, a local browser UI, and a SQLite database by default. It
+requires no message broker or external web assets. Filesystem JSONL remains an
+optional persistence backend. Internet access is only needed for collectors
 that explicitly depend on it, such as APRS-IS, NOAA, USGS, SWPC, and PWS.
 
 ## 2. Goals And Non-Goals
@@ -45,11 +45,12 @@ that explicitly depend on it, such as APRS-IS, NOAA, USGS, SWPC, and PWS.
 - Keep collectors independent so Wi-Fi scan, Wi-Fi monitor, Bluetooth,
   RTL-433, ADS-B, and internet-fed collectors can fail or stop without
   taking down the whole dashboard.
-- Persist raw events as simple JSONL files that can be inspected or analyzed
-  outside Skannr.
-- Maintain materialized summaries so normal startup and refresh do not need to
-  reread large raw logs repeatedly.
-- Generate deterministic Findings, Insights, and Reports without an LLM.
+- Persist normalized collector events and their source payloads in one local
+  SQLite database, with an optional JSONL compatibility backend.
+- Query observations by time range, collector, Subject identifier, and location
+  evidence without exposing raw storage files to the browser.
+- Generate deterministic findings and evidence summaries without an LLM; keep
+  SKIR as an optional separate LLM-generated report.
 - Support Raspberry Pi and older Linux/Python environments where possible.
 
 ### Non-Goals
@@ -73,7 +74,10 @@ Skannr is a single Python process with these major components:
   and post-install collector support checks that seed fresh collector enabled
   flags and report missing required/recommended/optional local tools and
   selected hardware probes.
-- `src/skannr/persistence/`: persistence backend interface and filesystem JSONL backend.
+- `src/skannr/persistence/`: backend interface, SQLite event/evidence store,
+  filesystem JSONL compatibility backend, and legacy JSONL importer.
+- `src/skannr/history_query.py`: bounded History summaries, evidence drilldown,
+  maps, and deterministic cross-collector correlation queries.
 - `src/skannr/findings.py`: live deterministic findings engine over collector events.
 - `src/skannr/alerts.py`: live alert engine for operator-attention events.
 - `src/skannr/notifications.py`: optional external alert delivery such as
@@ -91,7 +95,10 @@ Skannr is a single Python process with these major components:
 - `config.example/`: generic source-controlled configuration template.
 - `~/.config/skannr/skannr.yaml`: local runtime, persistence, UI, and analysis configuration.
 - `~/.config/skannr/collectors/*.yaml`: local collector-specific operator configuration.
-- `runtime/logs/`: raw JSONL logs and materialized derived-view state.
+- `~/.config/skannr/runtime/skannr.sqlite3`: default event database and
+  stored state documents (`$XDG_CONFIG_HOME/skannr/runtime/` when overridden).
+- `~/.config/skannr/runtime/logs/`: application log and filesystem-backend
+  artifacts.
 
 Collectors run on an asyncio loop in a background thread. Flask serves the UI
 and handles browser requests in the main web server context. Collector events
@@ -106,12 +113,12 @@ The normal event path is:
 2. The collector calls `BaseCollector.emit()`.
 3. The event is published to `EventBus`.
 4. `main.consume_events()` receives the event.
-5. The event is written to `runtime/logs/<collector>/YYYY-MM-DD.jsonl`, except for
-   selected high-rate state events.
+5. The selected persistence backend stores the event. SQLite is the default;
+   it stores the event envelope and payload with indexed identifier and location
+   evidence. Filesystem mode writes dated JSONL files.
 6. The event is broadcast to connected browsers.
-7. `AlertEngine.process()` may emit alert events. Alert events are persisted
-   under `runtime/logs/alerts` and broadcast to browsers. Active alerts are kept
-   in memory and appear globally until ACKed or expired.
+7. `AlertEngine.process()` may emit alert events. The selected backend stores
+   them, and active alerts are broadcast to browsers until ACKed or expired.
 8. If Pushover is enabled, newly emitted or escalated alert events are submitted
    to a background notification worker. Duplicate/update alert traffic is not
    pushed. Delivery is best-effort and guarded by the generic internet
@@ -119,9 +126,9 @@ The normal event path is:
    logged without blocking collector fan-out. The notification message includes
    the sending machine's short hostname after the alert level.
 9. `FindingsEngine.process()` may emit one or more finding events.
-10. Finding events are broadcast to browsers and may be retained under
-    `runtime/logs/findings` as live/debug evidence. Retained finding logs are
-    not a derived-data dependency.
+10. Finding events are broadcast to browsers and may be retained by the selected
+    backend as live/debug evidence. Retained finding events are not a
+    derived-data dependency.
 11. Collector health and system status snapshots are broadcast.
 
 Browser updates use Server-Sent Events from `/events`. Socket.IO remains present
@@ -130,73 +137,61 @@ client.
 
 ### Derived Data Flow
 
-Skannr keeps one raw event stream per collector and derives everything else from
-that retained material. The important dependency graph is:
+SQLite is the shared source of collector observations. The event bus writes
+collector events to the selected backend; the History query layer reads bounded
+time ranges and indexed identifier/location evidence. The browser receives
+backend responses and never reads SQLite or JSONL storage directly.
 
 ```text
-collector event
-  -> runtime/logs/<collector>/YYYY-MM-DD.jsonl
-  -> runtime/logs/alerts/YYYY-MM-DD.jsonl       live AlertEngine output
-  -> runtime/logs/findings/YYYY-MM-DD.jsonl     live/debug FindingsEngine output
+collector
+  -> EventBus
+  -> SQLite events + identifier/location evidence
+  -> History queries, evidence drilldown, and bounded summaries
+  -> HTTP responses / SSE events
+  -> browser UI
 
-raw collector JSONL
-  -> runtime/logs/device_history/subject_history.json
-     collector-neutral Subject History:
-       Wi-Fi SSID/BSSID, Bluetooth MAC/name, APRS callsign/object,
-       Rayhunter endpoint, RTL-433 decoded device, NOAA alert/advisory,
-       USGS earthquake, SWPC space-weather event, PWS station, LAN device/gateway
-
-Subject History
-  -> Insights                                   short-lived tactical findings
-  -> Reports                                    ranked intelligence summary
+SQLite state_documents
+  -> cached dashboard compatibility responses
+  -> annotations, alert state, SKIR output, and hourly snapshots
 ```
 
-The `device_history` directory name is historical. `subject_history.json` is the
-single materialized history model. Per-collector direct state files and
-analysis artifacts also live in this directory.
+The query layer supports two evidence-based cross-collector questions:
 
-Subject History is the main materialized layer. Reports and longer-window
-analysis should read Subject History instead of rescanning raw collector logs.
-The Wi-Fi/Bluetooth compatibility view exists only so older Wi-Fi/Bluetooth UI
-code can keep using its existing table model while APRS-IS, Rayhunter,
-RTL-433, ADS-B, NOAA, USGS, SWPC, PWS, and LAN share the same
-subject-oriented contract.
+- **Same identifier:** find equal normalized identifier values across
+  collectors. This reports shared evidence and does not merge Subjects.
+- **Coincident observations:** find location-bearing events from different
+  collectors within configured time and distance bounds. Results preserve
+  location roles, timestamps, and reported accuracy. Proximity is a candidate
+  correlation, not proof of shared identity.
 
-Direct collectors expose their durable Subject History event types on the
-collector class through `subject_history_event_types` and, for event families,
-`subject_history_event_prefixes`. Subject History consumes that collector-owned
-contract instead of carrying a second per-collector allowlist, so adding a new
-feed event and adding it to history stay in the same ownership boundary.
+Both questions are programmatic SQL-backed queries and do not require an LLM.
+SKIR remains a separate optional generated report and may summarize bounded
+History inputs when requested.
 
-Live BLE Findings are intentionally identity-gated. Anonymous or
-manufacturer-only randomized BLE addresses remain visible in the BLE feed and
-Subject History, but they do not create per-MAC `new`, `returned`,
-`disappeared`, RSSI-change, or strong-device Insights by default. History
-analysis summarizes that churn as a population row instead, so Insights remain
-operator-readable while the raw subject detail is still retained.
+The existing UI compatibility layer still serves some distinct derived views
+through its established response shape. Those views are computed from the
+shared SQLite event store and History data; their historical names do not imply
+separate raw stores. This keeps the migration focused on storage and refresh
+behavior while preserving current Subject links and drilldown responses.
 
-Alerts are different from Reports. They are live operator-attention state:
-drone/Remote ID sightings, APRS/PWS severe weather, Rayhunter warnings, Wi-Fi
-disruption bursts, sensitive open SSIDs, tracker-like BLE devices, NOAA/USGS
-hazards, SWPC high-impact space-weather events, and LAN gateway changes.
-Alerts are emitted and persisted as events, but the active ACK/open state is
-held in memory and reconstructed from current runtime events, not used as a
-Reports dependency.
+The `device_history` directory and several API fields remain historical names.
+`Subject` is the user-facing term for devices, stations, aircraft, networks, and
+other tracked entities. Collector classes continue to declare which event types
+contribute to Subject History so collector-owned event contracts remain the
+source of that metadata.
 
-Cleanup follows those dependencies:
+Live BLE findings remain identity-gated. Anonymous or manufacturer-only
+randomized addresses remain available as event evidence, while population-level
+summaries avoid creating noisy per-address findings by default. Passive BLE
+sightings can be stored per successful scan window without broadcasting every
+sample as a live UI event. GATT data is collected only through the explicit BLE
+Identify operation.
 
-- Removing raw collector logs limits future rebuilds from scratch but does not
-  automatically delete already-materialized Subject History, Insights, or
-  Reports.
-- Removing Subject History forces the Wi-Fi/Bluetooth compatibility view,
-  Insights, and Reports to rebuild from retained raw collector logs on the next
-  forced refresh.
-- Removing raw logs or materialized Subject History does not remove user subject
-  annotations. Those live in `runtime/logs/device_history/subject_annotations.json`
-  and must be deleted explicitly when an operator wants a completely clean start.
-- Removing Reports has no upstream effect; Reports rebuild from Subject History.
-- Removing retained `runtime/logs/findings` JSONL has no upstream effect on
-  current derived Insights or Reports because those derive from Subject History.
+Alerts remain live operator-attention state: examples include drone/Remote ID
+sightings, APRS/PWS severe weather, Rayhunter warnings, Wi-Fi disruption,
+tracker-like BLE devices, NOAA/USGS hazards, SWPC events, and LAN gateway
+changes. Alert evidence is persisted by the selected backend; active ACK/open
+state is reconstructed for the live dashboard.
 
 ### Event Envelope
 
@@ -232,7 +227,7 @@ Generic defaults live in `config.example/`. Local runtime settings live in
 The global file owns:
 
 - Flask listen address and port
-- persistence backend, log directory, and retention
+- persistence backend, database/log paths, and retention
 - runtime queue/status timing knobs
 - live Findings thresholds
 - live AlertEngine rules and thresholds
@@ -257,9 +252,11 @@ Collector YAML files own:
   active LAN inventory settings where applicable
 
 `config.load_config()` loads defaults from `src/skannr/config.py`, overlays
-`~/.config/skannr/skannr.yaml`, loads collector YAML files, normalizes retention, resolves
-relative `log_dir` against the project root, and asks each configured collector
-for its hardware/software probes for System Status.
+`~/.config/skannr/skannr.yaml`, loads collector YAML files, normalizes
+filesystem and SQLite retention, resolves relative storage paths against the
+active config directory for runtime storage paths, and asks each configured
+collector for its hardware/software probes for System Status. Other collector
+paths that are explicitly project-relative continue to use the project root.
 
 Collector availability has three levels. `scripts/skannr_precheck.py` is a
 standalone standard-library script that can run before install, writes
@@ -288,13 +285,14 @@ collector-owned: each collector exposes `hardware_status()` for System Status
 and `detect()` for actual startup. This keeps install output helpful without
 turning disabled optional collectors into installation failures.
 
-`install.sh` copies `config.example/` to `config/` when `~/.config/skannr/skannr.yaml` is
-missing. Existing YAML is not rewritten on startup, so comments and user
-formatting are preserved.
+`install.sh` copies `config.example/` to `~/.config/skannr/` when the local
+main config is missing. Existing YAML is not rewritten on startup, so comments
+and user formatting are preserved. Existing installations therefore keep their
+configured backend until an operator changes it.
 
-The operator-facing YAML key reference lives in `README.md`. DESIGN keeps the
-architecture contract: `config.example/` is the source-controlled template,
-`config/` is machine-local, and changing YAML requires a Skannr restart.
+The operator-facing YAML key reference lives in `REFERENCE.md`. `config.example/`
+is the source-controlled template, `~/.config/skannr/` is machine-local, and
+changing YAML requires a Skannr restart.
 
 ## 5. Collector Model
 
@@ -786,7 +784,8 @@ ADS-B is decoder-backed. The RTL-SDR is owned by `dump1090` or `readsb`, which
 demodulates 1090 MHz ADS-B and exposes aircraft state through an
 `aircraft.json` file or HTTP endpoint. By default Skannr starts the configured
 decoder on `device_index`, writes decoder JSON files under
-`runtime/logs/adsb_decoder/`, reads `aircraft.json`, and stops the decoder when
+`~/.config/skannr/runtime/logs/adsb_decoder/` by default, reads `aircraft.json`,
+and stops the decoder when
 the collector stops. Operators can set `manage_decoder: false` or configure
 `url` when an external service already owns the decoder. Skannr does not try to
 auto-pick a dongle; the local YAML assigns which dongle each managed collector
@@ -1285,137 +1284,90 @@ Subject History contribution:
 
 ## 7. Persistence
 
-The current durable backend is filesystem JSONL.
+The default backend is SQLite at
+`~/.config/skannr/runtime/skannr.sqlite3` (or under `$XDG_CONFIG_HOME` when
+set). All collectors share
+this local database. Collector payloads remain intact as JSON, while commonly
+queried envelope fields are promoted to indexed columns. The schema is versioned
+and currently contains:
 
-Raw events are written to:
+- `events`: collector, event type, severity, event time, and payload.
+- `event_identifiers`: normalized identifier namespace, value, and role, linked
+  to the source event.
+- `event_locations`: coordinates, role/provenance, event time, and optional
+  accuracy, linked to the source event.
+- `state_documents`: cached views, annotations, alert state, SKIR output, hourly
+  snapshots, and migration/import state.
 
-```text
-runtime/logs/<collector>/YYYY-MM-DD.jsonl
-```
+SQLite uses WAL mode, foreign keys, indexed range queries, and short-lived
+connections with a configurable busy timeout. Event writes are serialized by
+the persistence implementation. Startup applies retention using event timestamps. The default global retention is 30 days; BLE, Wi-Fi, Wi-Fi Monitor,
+and LAN default to eight days, providing a seven-day query horizon plus margin.
+A global `retention_days: 0` removes all event rows; a collector override of `0`
+removes that collector's rows. Stored state documents are not raw event rows and
+are not removed by event retention.
 
-Application logs are written to:
+Filesystem JSONL remains available with `persistence.backend: filesystem`.
+It writes events under
+`~/.config/skannr/runtime/logs/<collector>/YYYY-MM-DD.jsonl` by default and
+uses file modification time for retention. Filesystem mode retains its materialized
+compatibility files and checkpoints. SQLite mode uses event IDs/cursors and
+indexed time queries; it does not use JSONL byte offsets to drive History
+refreshes.
 
-```text
-runtime/logs/skannr.log
-```
+The resumable importer in `skannr.persistence.legacy_import` reads existing
+collector JSONL and supported operator documents into SQLite in batches. It
+stores per-file cursors so interrupted imports can continue, reports progress,
+skips records already imported, and leaves the source tree unchanged. Imported
+operator data can include annotations, SKIR documents, and hourly snapshots.
 
-The filesystem backend rotates JSONL files on startup according to:
+When SQLite is selected, BLE may store one passive `device_sighting` sample per
+discovered device per successful scan window, including RSSI and available
+advertisement data. These high-volume records are persisted but excluded from
+live UI broadcasts. Battery Level is queried only through BLE Identify. GPSD
+observer track storage and attaching receiver positions to local observations
+are opt-in through `collectors.gpsd.store_observer_track`; observer fixes remain
+distinguished from device-reported or event locations.
 
-```yaml
-persistence:
-  filesystem:
-    retention_days: 30
-    collector_retention_days:
-      ble: 3
-      wifi: 3
-      wifi_monitor: 3
-      lan: 3
-```
-
-`retention_days` and collector-specific values must be zero or greater.
-Per-collector values override the global age limit; unlisted collector folders
-use the global value. BLE, Wi-Fi, Wi-Fi Monitor, and LAN default to three days,
-while other collectors default to 30 days. Rotation runs at startup and uses
-file modification time, so daily files may contain events slightly older than
-the configured interval. Setting the global value to zero purges every raw
-JSONL file, including collectors with explicit overrides. Materialized
-summaries remain, but their raw rebuild horizon is limited by retained JSONL.
-
-- `0` deletes retained JSONL logs in that scope during startup rotation.
-- positive values keep approximately that many days.
-- a very large value effectively disables cleanup for that scope; collector
-  overrides continue to apply to listed sources.
-
-Raw logs are deliberately kept as the base audit trail. Derived summaries use
-checkpoints to avoid rereading old raw logs during normal refresh.
+Application logs remain under `~/.config/skannr/runtime/logs/skannr.log`.
+Database files, WAL, and shared-memory sidecars belong to the runtime directory
+and must not be committed.
 
 ## 8. Derived Data
 
-Skannr has four operator-facing derived data products plus one internal
-compatibility view:
+History is the collector-neutral query and evidence layer over persisted events.
+The backend can produce compact Subject summaries, event activity, per-collector
+summaries, evidence pages, map points, exact identifier matches, and
+spatiotemporal coincidence candidates. Queries are bounded by time ranges and
+result limits so the browser receives summaries and selected evidence rather
+than a raw database dump.
 
-- Findings
-- Subject History
-- Insights
-- Reports
-- Wi-Fi/Bluetooth subjects (via `WiFiBLEPostprocessor` internally)
+The current bundled UI also consumes established `/derived_views` responses for
+compatibility. Those responses are refreshed from SQLite-backed History data;
+the related Insights and Reports reducers remain presentation compatibility
+views, not independent storage sources. The backend refresh scheduler defaults
+to 15 minutes, and Manual Refresh requests an immediate rebuild. SQLite event
+cursors avoid rescanning the full event store for incremental history work. The
+browser reads the API responses and receives live updates over Server-Sent
+Events; it never connects directly to SQLite.
 
-The dashboard-facing derived views have distinct responsibilities:
+The History API offers deterministic cross-collector queries:
 
-- Insights: recent event log, tactical/debuggable.
-- Reports: ranked intelligence summary, strategic/operator-facing.
-- Subject History: collector-neutral subject rollup for every collector family
-  and the visible History tab.
-- Wi-Fi/Bluetooth compatibility view: derived from Subject History for older
-  browser drilldown and live-table code.
+- **Exact identifier:** compare normalized values in a shared namespace and
+  return the collectors, counts, time bounds, and evidence relation.
+- **Time/location coincidence:** compare location-bearing events from different
+  collectors. The default query bounds are 120 seconds and 250 metres. When
+  reported accuracies are available, the result includes nominal separation and
+  possible distance bounds. These candidates do not establish shared identity.
 
-All four products use the same selected dashboard view window as their maximum
-raw-log scope. Insights then apply an additional recent-event lookback,
-`history_analysis.insights_recent_minutes`, because the tab is meant to answer
-"what changed recently?" rather than reproduce the full longitudinal report.
-Set the value to `0` to disable the additional Insights cutoff.
+The map/query layer keeps position meaning explicit. Receiver/observer fixes,
+device-reported positions, event locations, and fixed station positions are not
+interchangeable. GPSD coordinates describe the Skannr receiver; they do not mean
+a heard BLE or Wi-Fi device was at that coordinate.
 
-The server rebuilds derived views autonomously on a background scheduler
-(`derived_refresh_interval_min`, default 15 min). The same interval
-drives both the server rebuild scheduler and the browser poll cadence.
-and only re-renders when `data_version_epoch` has changed. Manual Refresh
-(POST) still triggers an immediate server-side rebuild.
-
-The backend accepts only one forced derived refresh at a time. A second refresh
-request joins the active refresh and waits through `/derived_views/status`
-instead of starting a competing rebuild.
-Normal derived-bundle loads also check `/derived_views/status` before reading
-cached summaries. If a forced refresh is active, the browser joins the active
-refresh and waits for completion instead of rendering older cached data.
-Each backend stage logs start/finish timings with an operator-facing phase
-number at DEBUG level (visible with `--debug` or `log_level: DEBUG`); the
-default INFO log records only lifecycle events plus warnings/errors:
-
-- Phase 1/2, Subject History: fold raw collector logs into the
-  collector-neutral subject cache.
-- Phase 2/2, Insights analysis and Reports: derive tactical observations and
-  the ranked operator-facing intelligence summary from Subject History.
-
-The `/derived_views/status` endpoint exposes the active refresh window, phase
-number, phase label, stage elapsed time, total elapsed time, and last completed
-refresh time. The browser polls that endpoint while a refresh is in flight so
-the status strip can distinguish a frontend stuck-state from a backend phase
-that is still running.
-Starting Skannr with `--debug` raises process logging to DEBUG and attempts to
-open a graphical terminal tailing `runtime/logs/skannr.log`. On headless or systemd
-deployments the same debug output remains available in the log file. Without the
-flag, `skannr.log` stays at INFO and contains only start/stop lifecycle events,
-startup configuration summaries, and warnings/errors — per-cycle diagnostics are
-DEBUG-level. Setting `log_level: DEBUG` in `skannr.yaml` enables the same
-verbosity without the terminal window.
-When live Wi-Fi/Bluetooth rows arrive, or collector status shows scan events
-have already happened while Subject History is still empty, the browser treats
-that as evidence that raw scan data exists and starts a throttled catch-up
-refresh. This covers the fresh-log case where the first page load sees empty
-cached derived summaries before scans have been materialized. Catch-up
-refreshes share the same post-refresh cooldown used by automatic refreshes, so
-slow Pis do not immediately start another catch-up cycle after a refresh has
-completed.
-Successful derived refreshes also rehydrate the live Wi-Fi Scan and BLE Scan
-tables from the Wi-Fi/Bluetooth compatibility view so missed browser events do
-not leave the scan tabs showing stale rows when newer materialized data exists.
-The BLE Scan table is also periodically repainted so its recent-device filter
-can age rows out even when no new BLE event arrives after a sleeping browser
-wakes. Subject History and the compatibility view carry numeric epoch fields
-next to display timestamps, and the browser uses those epochs for live/recent
-filtering when available. Display timestamps remain the Skannr-host strings from
-the event or derived summary.
-Poll-feed live tables for NOAA, USGS, and SWPC upsert by source event/subject
-identity and hide rows older than `ui.poll_feed_live_ttl_sec`, default 24
-hours. This TTL only limits browser live-feed clutter. It does not delete raw
-collector JSONL, Subject History, Reports, or Alerts.
-
-Manual or automatic refresh of any derived tab refreshes the whole bundle in
-dependency order:
-
-1. Subject History from raw collector JSONL
-2. Wi-Fi/Bluetooth compatibility view
-3. History-based Insights and Reports
+History input can also support SKIR. SKIR remains optional and separate from
+ordinary History refreshes; when configured, it receives bounded summaries and
+selected evidence from the active persistence backend.
 
 ### Findings
 
@@ -1447,18 +1399,19 @@ Findings by default. Monitor-mode still retains the raw data and rolls it into
 Subject History/Reports, while live Insights focus on disruption frames and
 explicitly configured sensitive SSID probes.
 
-Findings may be written back as events under `runtime/logs/findings` for
+Findings may be written back as events by the selected persistence backend for
 operator audit/debugging and live replay while the process is running. They are
-not reloaded as a derived upstream. Dashboard Insights are rebuilt from Subject
-History through `history_analysis.json`, which keeps disabled collectors and old
-finding logs from resurfacing after cleanup or configuration changes.
+not reloaded as a derived upstream. The compatibility Insights response is
+rebuilt from Subject History and current findings, which keeps disabled
+collectors and old finding events from resurfacing after cleanup or configuration
+changes.
 
 ### Subject History
 
-Subject History is the collector-neutral base summary used by Insights and
-Reports. Raw collector JSONL remains the audit trail, but refresh rolls those
-events up by stable subject so later layers do not each scan raw logs in their
-own way.
+Subject History is the collector-neutral base summary used by the current
+compatibility views. SQLite events are the default audit trail; filesystem mode
+retains JSONL. Refresh rolls observations up by stable Subject so later
+summaries can use a common collector-neutral model.
 
 Current subject identities are:
 
@@ -1484,20 +1437,17 @@ changes.
 
 For poll collectors, Subject History and the live feed share the same identity
 rule. The browser may hide old poll-feed rows after `ui.poll_feed_live_ttl_sec`
-for readability, but raw logs and Subject History retention are governed by the
-normal runtime retention and materialized-history rules.
+for readability; this display TTL does not remove persisted events or generated
+History state. Event retention is configured separately for the selected
+backend.
 
-The materialized file is:
+In SQLite mode, the bounded Subject History response and its cached state are
+stored in the `state_documents` table. In filesystem compatibility mode, the
+materialized response remains under
+`~/.config/skannr/runtime/logs/device_history/`.
 
-```text
-runtime/logs/device_history/subject_history.json
-```
-
-User-provided subject annotations are stored separately in:
-
-```text
-runtime/logs/device_history/subject_annotations.json
-```
+User-provided subject annotations are stored as a separate SQLite state document
+or, in filesystem mode, in `subject_annotations.json`.
 
 Annotations are keyed by stable subject identity and applied as an overlay while
 Subject History is loaded or rebuilt. They never overwrite `subject`,
@@ -1507,9 +1457,10 @@ supported annotation families are Wi-Fi BSSIDs/clients, Bluetooth devices, and
 LAN devices/gateways.
 
 Randomized or locally administered identities are handled as low-confidence
-subjects unless another stable signal exists. Raw per-MAC evidence stays in
-append-only JSONL logs, but the `WiFiBLEPostprocessor` groups low-identity
-Wi-Fi/BLE churn before folding records into Subject History. Named,
+subjects unless another stable signal exists. Raw per-MAC evidence stays in the
+SQLite event store (or JSONL files in filesystem mode), while the
+`WiFiBLEPostprocessor` groups low-identity Wi-Fi/BLE churn before folding it
+into compatibility Subject History. Named,
 vendor/model-rich, service-rich, finding-linked, or otherwise identifiable
 devices stay individual; low-identity randomized MACs collapse into aggregate
 Device History and Subject History rows such as `4934 randomized devices found`.
@@ -1534,14 +1485,13 @@ representative per-MAC first/last seen, activity counts, signal range, and
 identity/source context without re-expanding the main tables.
 
 For collectors outside the Wi-Fi/Bluetooth compatibility fold,
-Subject History keeps compact per-collector direct state for APRS-IS,
-Rayhunter, RTL-433, ADS-B, NOAA, USGS, SWPC, PWS, and LAN. Each
-`subject_history_direct_<collector>.json` file stores compact history rows plus
-the collector checkpoint; it does not retain every normalized raw observation.
-Refresh reads only JSONL bytes beyond the saved checkpoint, folds those new
-bytes into compact subject summaries, and writes the compact state for the next
-refresh. The browser API exposes the normalized `subjects` list and report
-sections, not the direct-state internals.
+Subject History keeps compact per-collector state for APRS-IS, Rayhunter,
+RTL-433, ADS-B, NOAA, USGS, SWPC, PWS, and LAN. In SQLite mode, refresh cursors
+are database event IDs and state is stored in `state_documents`; it does not
+retain a second copy of every normalized raw observation. The filesystem
+compatibility backend keeps per-collector JSON state and JSONL byte checkpoints.
+The browser API exposes normalized Subject lists and bounded summaries, not
+internal checkpoint state.
 
 ### Subject History And Wi-Fi/Bluetooth Compatibility
 
@@ -1598,15 +1548,11 @@ Current Bluetooth history tracks:
 - presence sessions, including active sessions
 - finding count
 
-The first full build reads retained logs once and writes:
-
-```text
-runtime/logs/device_history/device_history.json
-```
-
-After that, refresh uses JSONL byte-offset checkpoints and reads only newly
-appended log bytes. Older raw logs remain available for manual inspection, but
-are not the normal runtime query path.
+The compatibility response is cached as a SQLite state document when SQLite is
+selected. Refresh reads database event IDs after its saved cursor and applies
+the new observations. With filesystem mode, the first build reads retained logs
+and later refreshes use JSONL byte-offset checkpoints. In both modes, routine
+browser requests receive bounded cached responses rather than raw storage files.
 
 ### Insights
 
@@ -1622,13 +1568,11 @@ population row, and individual strong/linger/loss rows are emitted only for
 recent named or otherwise identifiable subjects. This keeps phone-style BLE
 address churn from overwhelming the tactical Insights tab.
 
-History observations are generated by `HistoryAnalyzer` and written to:
-
-```text
-runtime/logs/device_history/history_analysis.json
-```
-
-The persisted analysis file can cover the selected View window, but the
+History observations are generated by `HistoryAnalyzer` and stored as a SQLite
+state document, or in
+`~/.config/skannr/runtime/logs/device_history/history_analysis.json` when
+filesystem persistence is selected. The stored analysis can cover the selected
+View window, but the
 browser-facing Insights payload is filtered by
 `history_analysis.insights_recent_minutes`. For Findings, the event timestamp is
 the cutoff field. For history observations, `last_seen_epoch` is preferred over
@@ -1655,12 +1599,11 @@ presence timelines, and report summaries to the configured API provider.
 
 ### Reports
 
-Reports are slower longitudinal summaries over the selected view window. They
-are generated by `ReportsBuilder` and written to:
-
-```text
-runtime/logs/device_history/reports.json
-```
+The compatibility Reports view contains longitudinal summaries over the
+selected view window. It is generated by `ReportsBuilder` and stored as a
+SQLite state document, or in
+`~/.config/skannr/runtime/logs/device_history/reports.json` when
+filesystem persistence is selected.
 
 Report families cover per-collector subject profiles (Wi-Fi AP/SSID/client,
 Bluetooth device/cluster, APRS-IS station/weather, NOAA hazard/tropical/tsunami,
@@ -1754,35 +1697,20 @@ The UI is a single static page served from `src/skannr/static/index.html`. Most
 dashboard behavior lives in `src/skannr/static/app.js`; reusable table
 schemas/rendering live in `src/skannr/static/tables.js`.
 
-Top-level tabs:
+SQLite persistence preserves the current browser interface and API contract.
+The bundled UI retains its existing navigation, source filters, hyperlinks,
+detail actions, and table layouts. Its bounded derived-view responses are built
+from SQLite-backed History data; browser code does not read raw database rows.
+The older Insights and Reports presentations remain compatibility views while
+History is the underlying collector-neutral query and evidence layer. SKIR
+remains available as an optional separate report.
 
-- Insights
-- Reports
-- Subject History
-- Wi-Fi Scan
-- Wi-Fi Monitor
-- Bluetooth
-- RTL-SDR
-- APRS-IS
-- NOAA
-- USGS
-- SWPC
-- PWS
-- LAN
-- System Status
-- Alerts
-
-Insights, Reports, and Subject History have Source filter chips built from
-collector metadata. They are filters over one dataset, not navigation tabs.
 Bluetooth collectors are grouped under a single Bluetooth source group. Wi-Fi
 Scan and Wi-Fi Monitor remain separate sources because one is managed scanning
-and the other is monitor-mode capture.
-Live Wi-Fi Scan and BLE Scan tables use one row-search box each instead of
-separate per-column selector controls.
-Subject History omits System from its Source filter; System is runtime state,
-not a durable subject source.
+and the other is monitor-mode capture. Live Wi-Fi Scan and BLE Scan tables use
+one row-search box each instead of separate per-column selector controls.
 
-Reports, Subject History, and live scan/feed tables expose clickable identity
+History and live scan/feed tables expose clickable identity
 fields for operator drilldown:
 
 - Bluetooth MAC opens the Bluetooth device detail view.
@@ -1879,6 +1807,12 @@ sudo env PYTHONPATH="$SKANNR_DIR/src" "$SKANNR_DIR/.venv/bin/python" -m skannr.m
 The standalone precheck is recommended on a new host because it explains which
 collectors have required software and selected hardware before config seeding.
 `install.sh` also runs the precheck automatically when creating fresh config.
+Both the precheck and postcheck verify that their Python interpreter can create
+and query an in-memory SQLite database. SQLite comes with Python's standard
+library, so the installer does not install a separate SQLite Python package.
+The persistent database is initialized under
+`~/.config/skannr/runtime/` when Skannr first
+starts. Existing config and JSONL data are left in place; imports are explicit.
 
 `install.sh` chooses a requirements file based on Python version:
 
@@ -2031,8 +1965,12 @@ complexity before the collector set stabilizes.
       lan_identify.py
     persistence/
       base.py
+      sqlite.py
+      projection.py
+      legacy_import.py
       filesystem.py
       none.py
+    history_query.py
     static/
       index.html
       tables.js
@@ -2046,7 +1984,7 @@ complexity before the collector set stabilizes.
       mam.txt
       oui36.txt
       iab.txt
-  config/
+  ~/.config/skannr/
     skannr.yaml                    # local, not source upload
     collectors/                    # local, not source upload
       wifi.yaml
@@ -2067,13 +2005,12 @@ complexity before the collector set stabilizes.
       rayhunter.yaml
       aprsis.yaml
   runtime/
-    logs/
-      <collector>/YYYY-MM-DD.jsonl
-      device_history/subject_history.json
-      device_history/device_history.json
-      device_history/history_analysis.json
-      device_history/reports.json
-      skannr.log
+    ~/.config/skannr/runtime/     # runtime data is outside the repository
+      skannr.sqlite3               # default SQLite database (+ WAL sidecars)
+      logs/
+        skannr.log
+        <collector>/YYYY-MM-DD.jsonl # filesystem backend only
+        device_history/            # filesystem compatibility state only
   requirements/
     requirements*.txt
   install.sh
@@ -2081,10 +2018,11 @@ complexity before the collector set stabilizes.
 
 ## 16. Design Decisions
 
-- Use filesystem JSONL instead of SQLite to keep deployment simple and make raw
-  logs easy to inspect.
-- Materialize Subject History, Insights, Reports, and the Wi-Fi/Bluetooth
-  compatibility view so refresh does not repeatedly scan all raw logs.
+- Use one local SQLite database as the default store so all collectors share
+  indexed time, identifier, and location evidence. Keep filesystem JSONL as an
+  explicit compatibility option and importer source.
+- Keep the current bounded dashboard response contract while History queries
+  become the collector-neutral basis for summaries, drilldown, and correlation.
 - Keep Wi-Fi Scan and Wi-Fi Monitor separate because monitor-mode channel
   hopping has different hardware, CPU, and connectivity implications.
 - Group BLE Scan, BLE Identify, and Bluetooth Classic under one Bluetooth UI

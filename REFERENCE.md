@@ -1,6 +1,6 @@
 # Skannr Reference
 
-This file documents the example configuration tree. The YAML files in `config.example/` are the editable templates; copy them into `config/` for host-local settings. Keep secrets, API keys, exact local paths, and machine-specific interface names out of the example files.
+This file documents the example configuration tree. The YAML files in `config.example/` are editable templates; install them under `~/.config/skannr/` for host-local settings. Keep secrets, API keys, exact local paths, and machine-specific interface names out of the example files.
 
 ## Configuration Model
 
@@ -37,10 +37,46 @@ Collector files share these top-level fields:
 
 | Parameter | Meaning |
 | --- | --- |
-| `backend` | Persistence backend. The example uses `filesystem`. |
-| `filesystem.log_dir` | Base directory for runtime JSONL logs and supporting collector artifacts. |
-| `filesystem.retention_days` | Default age-based retention for local filesystem event logs; 30 days by default. Setting it to `0` purges all raw JSONL, including per-collector overrides. |
-| `filesystem.collector_retention_days` | Mapping of collector keys to retention days. Defaults: `ble`, `wifi`, `wifi_monitor`, and `lan` keep 3 days; unlisted collectors use `retention_days`. Cleanup runs at startup and removes old JSONL files by modification time. Existing materialized history remains, but retained raw logs are the rebuild source if a summary is lost. |
+| `backend` | Persistence backend. Defaults to `sqlite`, the shared database used by every collector. Set to `filesystem` to select the legacy JSONL backend. |
+| `sqlite.db_path` | Shared SQLite database path. Default: `~/.config/skannr/runtime/skannr.sqlite3`; relative paths resolve under the directory containing the active config file. |
+| `sqlite.busy_timeout_sec` | Maximum wait for a database lock before an operation fails; default 5 seconds. |
+| `sqlite.retention_days` | Default age-based retention for SQLite events; default 30 days. A value of `0` deletes all event rows at startup. |
+| `sqlite.collector_retention_days` | Per-collector overrides. The example retains BLE, Wi-Fi, Wi-Fi Monitor, and LAN for 8 days, preserving a 7-day query window plus margin. Other collectors use `retention_days`. A value of `0` deletes that collector's events. |
+| `sqlite.ble_sightings_enabled` | Store one passive `device_sighting` record per discovered device and successful BLE scan window. Enabled in the example; samples are persisted but omitted from the live event stream. |
+| `sqlite.gpsd_sample_interval_sec` | Maximum rate for observer-track samples when `collectors.gpsd.store_observer_track` is enabled; default 15 seconds. |
+| `filesystem.log_dir` | Base path for JSONL event logs and supporting artifacts when `backend: filesystem` is selected. Default: `~/.config/skannr/runtime/logs`. |
+| `filesystem.retention_days` | Default JSONL retention in filesystem mode. A value of `0` purges retained JSONL at startup. |
+| `filesystem.collector_retention_days` | Per-collector JSONL retention overrides. The standard example sets BLE, Wi-Fi, Wi-Fi Monitor, and LAN to 3 days; other collectors use the global value. Cleanup uses file modification times. |
+
+SQLite stores collector event payloads with indexed event time, collector,
+event type, normalized identifier evidence, and role-preserving location
+evidence. Cached History responses, annotations, alerts, SKIR documents, and
+hourly snapshots are stored as state documents. The database schema is versioned
+and upgraded by Skannr at startup.
+
+The backend History query service supports time-bounded Subject summaries,
+activity and collector summaries, explicit event evidence, map points, exact
+identifier matches, and time/location coincidence candidates. Matching
+identifiers are not automatically merged into one Subject. Coincidence
+candidates report time and distance evidence with the source location roles and
+reported accuracy; they do not establish identity and do not require an LLM.
+The bundled UI continues to receive bounded backend responses and does not
+connect to SQLite directly. SKIR remains available.
+
+The resumable importer is available for moving retained JSONL records and
+supported operator documents into SQLite:
+
+```bash
+PYTHONPATH=src .venv/bin/python -m skannr.persistence.legacy_import \
+  --source /path/to/Skannr/runtime/logs \
+  --database "$HOME/.config/skannr/runtime/skannr.sqlite3" \
+  --target-log-dir "$HOME/.config/skannr/runtime/logs"
+```
+
+Stop Skannr before importing. Use the existing JSONL directory for `--source`;
+with `XDG_CONFIG_HOME` set, the default runtime tree is under
+`$XDG_CONFIG_HOME/skannr/runtime/`. The importer reports file progress, can
+resume an interrupted import, and leaves source JSONL intact.
 
 ### `runtime`
 
@@ -98,7 +134,7 @@ Alerts are the ACK/expiry-oriented layer. Each nested rule usually has `enabled`
 | `rayhunter_warning.*` | Rayhunter alert rule. |
 | `wifi_disruption.*` | Deauth/disassociation disruption alert window and counts. |
 | `wifi_open_sensitive.*` | Open sensitive SSID alert patterns. |
-| `ble_tracker.*` | BLE tracker name/manufacturer/service UUID patterns. |
+| `ble_tracker.*` | BLE tracker name/manufacturer/service UUID patterns. Decoded Find My advertisements classified as Apple devices or AirPods do not trigger tracker alerts. |
 | `collector_issue.*` | Optional collector availability alerting. Off by default because System Status already shows it. |
 | `noaa_hazard.*` | NOAA severity/event-name alert rules. |
 | `usgs_earthquake.max_event_age_hours` | Maximum earthquake origin age for opening or refreshing an alert; `0` disables the limit. |
@@ -110,7 +146,7 @@ Alerts are the ACK/expiry-oriented layer. Each nested rule usually has `enabled`
 
 ### `history_analysis`
 
-History analysis drives derived Device History and Subject History patterns.
+History analysis drives compatibility summaries derived from the shared event history.
 
 | Parameter | Meaning |
 | --- | --- |
@@ -127,7 +163,7 @@ History analysis drives derived Device History and Subject History patterns.
 
 ### `reports`
 
-Reports are longer-window derived summaries. These thresholds can intentionally be less immediate than Findings/Alerts.
+The existing Reports compatibility view is derived from shared History data. These thresholds can intentionally be less immediate than Findings/Alerts.
 
 | Parameter | Meaning |
 | --- | --- |
@@ -152,9 +188,9 @@ Reports are longer-window derived summaries. These thresholds can intentionally 
 | `max_history_ssids` | SSID list cap in history summaries. |
 | `bluetooth_live_recent_sec` | Recentness window for live Bluetooth rows. |
 | `poll_feed_live_ttl_sec` | Hides old live NOAA/USGS/SWPC rows without deleting raw logs/history/reports. |
-| `device_history_update_interval_sec` | Background cadence for compact Device History coalescing; 0 disables. |
+| `device_history_update_interval_sec` | Background cadence for the legacy compact Device History compatibility view; 0 disables. |
 | `derived_stale_after_min` | Age after which derived views are considered stale. |
-| `derived_refresh_interval_min` | Server rebuild cadence and browser poll interval in minutes (default 15); 0 disables both. |
+| `derived_refresh_interval_min` | Server refresh cadence and browser poll interval in minutes (default 15); 0 disables both. SQLite event ingestion continues independently. |
 | `snapshot_retention_hours` | Hours of snapshots to retain and backfill (default 24); 0 disables both. |
 | `derived_refresh_timeout_sec` | Timeout for derived refresh work. |
 | `manual_refresh_small_delta_reuse_bytes` | Optional threshold allowing small raw deltas to reuse cached derived views. |
@@ -379,14 +415,15 @@ Protocol numbers are owned by rtl_433 and can vary by version. Use `rtl_433 -R h
 | `connect_timeout_sec`, `read_timeout_sec`, `retry_interval_sec` | Connection and retry behavior. |
 | `status_interval_sec` | Maximum cadence for coordinate-free fix-status updates. |
 | `stale_after_sec` | Maximum age of the latest fix for location-aware features to use it. |
-| `store_observer_track` | Off by default. When enabled, Remote ID event/history records can contain up to 24 observer samples per aircraft; raw JSONL follows `persistence.filesystem.retention_days`. |
+| `store_observer_track` | Off by default. With SQLite enabled, stores a GPSD receiver track and adds fresh observer positions to local BLE, Wi-Fi, Wi-Fi Monitor, Bluetooth Classic, RTL-433, LAN, Remote ID, and ADS-B observations. SQLite retention applies. The existing Remote ID path also keeps up to 24 observer samples per aircraft. |
 
 GPSD manages the attached USB/serial GNSS receiver. Skannr keeps only the most
 recent fix in memory and does not persist a location track by default. Existing
 static observer coordinates continue to work when this collector is disabled.
 Live Remote ID proximity alerts need GPSD. Observer coordinates are not written
-to Remote ID events/history unless `store_observer_track: true` is explicitly
-set. The ordinary GPSD status event remains coordinate-free.
+to SQLite history unless `store_observer_track: true` is explicitly set. The
+ordinary GPSD status event remains coordinate-free; timestamped `gps_fix`
+samples are a separate history-only event.
 
 ### LLM and SKIR: `collectors/llm.yaml`
 
@@ -408,8 +445,11 @@ API provider. Install the optional provider SDKs from
 | `skir_max_tokens` | Maximum generated tokens for SKIR. The selected model must support this output limit. |
 | `skir_schedule_cron` | Local-time cron schedule for automatic SKIR generation; empty disables the schedule. |
 
-SKIR requests include selected Subject History fields, presence timelines, and
-high-priority report summaries. They can contain device identifiers such as
+With filesystem persistence, SKIR requests include selected Subject History
+fields, presence timelines, and high-priority History summaries. With SQLite,
+SKIR receives bounded identifier/collector summaries, event counts, explicit
+cross-collector candidates, and hourly presence data. These requests can
+contain device identifiers such as
 MAC/BSSID addresses, SSIDs, hostnames, IP addresses, callsigns, and radio
 observations. Calls go to the provider selected above. Costs are shown only for
 models with a matching entry in Skannr's local price table.

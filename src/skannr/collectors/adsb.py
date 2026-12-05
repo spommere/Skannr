@@ -344,7 +344,7 @@ class ADSBCollector(BaseCollector):
         self._decoder_command = command
         output_dir = decoder_output_dir(self.config)
         os.makedirs(output_dir, exist_ok=True)
-        from ..paths import ensure_owner
+from ..paths import CONFIG_DIR, RUNTIME_LOG_DIR, ensure_owner
 
         ensure_owner(output_dir)
         args = decoder_args(self.config, output_dir, command)
@@ -622,17 +622,17 @@ def configured_log_dir(config):
     """Return the configured filesystem log directory."""
     global_config = config.get("_global_config") or {}
     filesystem = (global_config.get("persistence") or {}).get("filesystem") or {}
-    log_dir = compact_adsb_text(filesystem.get("log_dir"), 500) or "runtime/logs"
+    log_dir = compact_adsb_text(filesystem.get("log_dir"), 500) or RUNTIME_LOG_DIR
     return resolve_runtime_path(config, log_dir)
 
 
 def resolve_runtime_path(config, path):
-    """Resolve relative runtime paths against the project directory."""
+    """Resolve relative runtime paths beside the active config file."""
     if os.path.isabs(path):
         return path
     global_config = config.get("_global_config") or {}
-    project_dir = global_config.get("_project_dir") or os.getcwd()
-    return os.path.abspath(os.path.join(project_dir, path))
+    runtime_root = global_config.get("_runtime_storage_root") or CONFIG_DIR
+    return os.path.abspath(os.path.join(runtime_root, path))
 
 
 def first_existing_path(paths):

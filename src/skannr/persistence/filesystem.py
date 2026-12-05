@@ -1,8 +1,8 @@
 """Filesystem JSON Lines persistence backend.
 
-Events are appended under runtime/logs/<collector>/<date>.jsonl. Derived
-summaries live under runtime/logs/device_history/ and are intentionally
-separate from the raw audit logs.
+Events are appended under ~/.config/skannr/runtime/logs/<collector>/<date>.jsonl
+by default. Derived summaries live under the same runtime/logs tree and are
+intentionally separate from the raw audit logs.
 """
 
 import json
@@ -14,7 +14,7 @@ from ..log_utils import (
     now_epoch,
     sanitize_json_line,
 )
-from ..paths import ensure_owner
+from ..paths import RUNTIME_LOG_DIR, ensure_owner
 from .base import BasePersistence
 
 
@@ -25,7 +25,7 @@ class FilesystemPersistence(BasePersistence):
 
     def __init__(self, config):
         super().__init__(config)
-        self.log_dir = config.get("log_dir", "runtime/logs")
+        self.log_dir = config.get("log_dir") or RUNTIME_LOG_DIR
         self.retention_days = normalize_retention_days(config.get("retention_days", 30))
         raw_collector_retention = config.get("collector_retention_days") or {}
         if not isinstance(raw_collector_retention, dict):
@@ -43,7 +43,7 @@ class FilesystemPersistence(BasePersistence):
         self.rotate()
 
     def write(self, event):
-        """Append one event to runtime/logs/<collector>/<YYYY-MM-DD>.jsonl."""
+        """Append one event to the selected runtime logs directory."""
         collector = event.get("collector", "system")
         date = format_epoch(event.get("timestamp_epoch") or now_epoch())[:10]
         directory = os.path.join(self.log_dir, collector)
@@ -56,14 +56,17 @@ class FilesystemPersistence(BasePersistence):
         if not existed:
             ensure_owner(path)
 
-    def query(self, collector=None, since=None, until=None, limit=100):
+    def query(self, collector=None, since=None, until=None, limit=100, event_type=None):
         """Read recent JSONL events.
 
-        since/until are placeholders for a future query API; today the dashboard
-        only needs a simple tail, so this returns the last limit events found
-        without reading every retained log file during startup.
+        Read a bounded tail and apply optional event-time and type filters.
         """
         if limit <= 0:
+            return []
+        try:
+            since = float(since) if since is not None else None
+            until = float(until) if until is not None else None
+        except (TypeError, ValueError):
             return []
         events = []
         roots = (
@@ -80,11 +83,22 @@ class FilesystemPersistence(BasePersistence):
                 path = os.path.join(root, filename)
                 for line in reversed(self.read_lines(path)):
                     try:
-                        events.append(json.loads(sanitize_json_line(line)))
+                        event = json.loads(sanitize_json_line(line))
                     except ValueError:
                         # Ignore partial/corrupt lines so one bad write does
                         # not make the whole history unreadable.
                         continue
+                    if event_type and event.get("type") != event_type:
+                        continue
+                    try:
+                        timestamp = float(event.get("timestamp_epoch"))
+                    except (TypeError, ValueError):
+                        timestamp = None
+                    if since is not None and (timestamp is None or timestamp < since):
+                        continue
+                    if until is not None and (timestamp is None or timestamp > until):
+                        continue
+                    events.append(event)
                     if len(events) >= limit:
                         break
                 if len(events) >= limit:

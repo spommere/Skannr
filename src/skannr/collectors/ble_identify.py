@@ -19,6 +19,7 @@ DIS_CHARACTERISTICS = {
     "software_revision": "00002a28-0000-1000-8000-00805f9b34fb",
     "pnp_id": "00002a50-0000-1000-8000-00805f9b34fb",
 }
+BATTERY_LEVEL_CHARACTERISTIC = "00002a19-0000-1000-8000-00805f9b34fb"
 
 
 class BLEIdentifyCollector(BLECollector):
@@ -86,7 +87,7 @@ class BLEIdentifyCollector(BLECollector):
             )
             return
 
-        if not any(fields.values()):
+        if not any(value not in (None, "") for value in fields.values()):
             await self.emit(
                 "identify_failed",
                 {
@@ -102,6 +103,7 @@ class BLEIdentifyCollector(BLECollector):
             {
                 "mac": mac,
                 "adapter": self.active_hardware,
+                "acquisition_method": "explicit_gatt_identify",
                 **fields,
             },
         )
@@ -156,7 +158,22 @@ class BLEIdentifyCollector(BLECollector):
         fields = {}
         for name, uuid in DIS_CHARACTERISTICS.items():
             fields[name] = await self.read_string_characteristic(client, uuid)
+        fields["battery_level_percent"] = await self.read_battery_level(client)
         return fields
+
+    async def read_battery_level(self, client):
+        """Read the optional standard Battery Level characteristic (0–100)."""
+        try:
+            value = await asyncio.wait_for(
+                client.read_gatt_char(BATTERY_LEVEL_CHARACTERISTIC), timeout=5
+            )
+            raw = bytes(value)
+            if not raw:
+                return None
+            percent = int(raw[0])
+            return percent if 0 <= percent <= 100 else None
+        except Exception:
+            return None
 
     async def read_string_characteristic(self, client, uuid):
         """Best-effort UTF-8 decode for one optional GATT characteristic."""

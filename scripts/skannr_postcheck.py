@@ -3,7 +3,8 @@
 
 Run this with the installed Skannr virtualenv Python. It reuses the precheck
 inventory, verifies Python modules such as bleak/scapy, repeats selected
-hardware probes, and writes config/postcheck.yaml by default. install.sh
+hardware probes, verifies SQLite read/write support in the installed Python,
+and writes ~/.config/skannr/postcheck.yaml by default. install.sh
 applies this final postcheck result only when it just created fresh config.
 Pass --no-write for a report-only run.
 """
@@ -28,7 +29,7 @@ def print_help():
     print("  --output PATH       postcheck YAML output path")
     print("  --no-write          print only; do not write postcheck YAML")
     print(
-        "  --apply             apply an existing check file to config/collectors/*.yaml"
+        "  --apply             apply an existing check file to ~/.config/skannr/collectors/*.yaml"
     )
     print("  --precheck PATH     check YAML path to apply")
     print("  --collector-dir DIR collector config directory to update")
