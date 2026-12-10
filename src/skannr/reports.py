@@ -106,6 +106,8 @@ DEFAULT_REPORT_CONFIG = {
     "lan_report_gateway_changes": True,
 }
 
+REPORTS_SCHEMA_VERSION = 2
+
 
 class ReportsBuilder:
     """Build slower report-style interpretations from Subject History.
@@ -179,6 +181,7 @@ class ReportsBuilder:
             reverse=True,
         )
         bundle = {
+            "reports_schema_version": REPORTS_SCHEMA_VERSION,
             "generated_at": generated_at,
             "generated_at_epoch": generated_at_epoch,
             "history_generated_at": (history or {}).get("generated_at"),
@@ -4386,7 +4389,9 @@ class ReportsBuilder:
             if not private_grouped and self.low_confidence_stale_ble_noise(context):
                 continue
 
-            if sessions and len(days) >= int(self.config["ble_recurring_min_days"]):
+            if len(sessions) >= 2 and len(days) >= int(
+                self.config["ble_recurring_min_days"]
+            ):
                 finding_labels.append("Recurring presence")
 
             if longest >= float(self.config["ble_long_presence_sec"]):
@@ -4414,10 +4419,8 @@ class ReportsBuilder:
                 self.ble_evidence(
                     device,
                     sessions,
-                    days,
-                    hours,
-                    start_hours,
                     spans,
+                    context["pattern"],
                 ),
                 {
                     "findings": finding_labels,
@@ -4465,18 +4468,21 @@ class ReportsBuilder:
         elif longest >= float(self.config["ble_long_presence_sec"]):
             score += 25
 
-        # Recurrence matters, but less than duration: repeated days suggest a
-        # pattern worth reviewing even when each individual visit is short.
-        if days_seen >= 5:
-            score += 35
-        elif days_seen >= 3:
-            score += 25
-        elif days_seen >= int(self.config["ble_recurring_min_days"]):
-            score += 15
+        # Recurrence scoring requires separate visits across the configured
+        # number of calendar dates; one long session spanning days is not a
+        # recurring arrival pattern.
+        recurring = "Recurring presence" in finding_labels
+        if recurring:
+            if days_seen >= 5:
+                score += 35
+            elif days_seen >= 3:
+                score += 25
+            else:
+                score += 15
 
         # Stable start/activity windows make the row more intelligence-like:
         # "shows up around this time" is more useful than just "seen before".
-        if days_seen >= int(self.config["ble_recurring_min_days"]):
+        if recurring:
             if context.get("start_hours"):
                 score += 10
             if context.get("hours"):
@@ -4511,11 +4517,10 @@ class ReportsBuilder:
         """Precompute Bluetooth fields used by several report policies."""
         mac = device.get("mac") or "unknown"
         sessions = self.sessions_in_window(self.device_sessions(device))
-        days = self.presence_days(sessions)
-        hours = self.session_hour_counts(sessions)
-        start_hours = self.hour_counts(
-            [record_time_epoch(session, "start") for session in sessions]
-        )
+        pattern = self.presence_pattern_evidence(sessions)
+        days = pattern["days_seen"]
+        hours = pattern["common_hours"]
+        start_hours = pattern["common_start_hours"]
         longest = max(
             [float(session.get("duration_sec") or 0) for session in sessions] or [0]
         )
@@ -4530,6 +4535,7 @@ class ReportsBuilder:
             "days": days,
             "hours": hours,
             "start_hours": start_hours,
+            "pattern": pattern,
             "presence_spans": self.session_spans(sessions),
             "longest": longest,
             "signal_max": signal_max,
@@ -4697,17 +4703,10 @@ class ReportsBuilder:
             for member in members
             if member["device"].get("active_session")
         ]
-        all_days = sorted(
-            set(day for member in members for day in member["days"] if day)
-        )
-        hour_counts = Counter()
-        start_hour_counts = Counter()
         sessions = []
         signal_values = []
         service_uuids = set()
         for member in members:
-            hour_counts.update(member["hours"])
-            start_hour_counts.update(member["start_hours"])
             sessions.extend(member["sessions"])
             service_uuids.update(
                 self.list_values(member["device"].get("service_uuids"))
@@ -4730,6 +4729,8 @@ class ReportsBuilder:
         )
         last_seen_device = last_seen_member.get("device") or {}
         last_seen = last_seen_device.get("last_seen") or ""
+        merged_sessions = self.merge_overlapping_sessions(sessions)
+        pattern = self.presence_pattern_evidence(merged_sessions)
         evidence = {
             "cluster": cluster_label,
             "manufacturer": ", ".join(manufacturers),
@@ -4738,11 +4739,8 @@ class ReportsBuilder:
             "findings": ["Private/randomized address cluster", "BLE presence cluster"],
             "sample_macs": macs[:12],
             "service_uuids": sorted(service_uuids),
-            "days_seen": all_days,
-            "presence_hours": self.hour_labels(hour_counts),
-            "common_hours": self.common_hours(hour_counts),
-            "common_start_hours": self.common_hours(start_hour_counts),
-            "presence_spans": self.session_spans(sessions),
+            **pattern,
+            "presence_spans": self.session_spans(merged_sessions),
             "signal_max": int(signal_max) if signal_max is not None else "",
             "first_seen": self.display_time(first_seen_device, "first_seen"),
             "first_seen_epoch": record_time_epoch(first_seen_device, "first_seen"),
@@ -4885,7 +4883,9 @@ class ReportsBuilder:
             longest = self.longest_session_seconds(sessions)
             if self.is_new_recent(ap, timestamp):
                 findings.append("New access point")
-            if len(days) >= int(self.config.get("wifi_recurring_min_days", 2)):
+            if len(sessions) >= 2 and len(days) >= int(
+                self.config.get("wifi_recurring_min_days", 2)
+            ):
                 findings.append("Recurring AP presence")
             if longest >= float(self.config.get("wifi_long_presence_sec", 4 * 3600)):
                 findings.append("Long AP presence")
@@ -4978,12 +4978,11 @@ class ReportsBuilder:
                 for ap in ssid_aps
                 for session in self.sessions_in_window(self.device_sessions(ap))
             ]
-            ssid_days = self.presence_days(ssid_sessions)
-            ssid_hours = self.session_hour_counts(ssid_sessions)
-            ssid_start_hours = self.hour_counts(
-                [record_time_epoch(session, "start") for session in ssid_sessions]
-            )
-            if len(ssid_days) >= int(self.config.get("wifi_recurring_min_days", 2)):
+            ssid_sessions = self.merge_overlapping_sessions(ssid_sessions)
+            ssid_pattern = self.presence_pattern_evidence(ssid_sessions)
+            if len(ssid_sessions) >= 2 and ssid_pattern[
+                "distinct_dates_seen"
+            ] >= int(self.config.get("wifi_recurring_min_days", 2)):
                 findings.append("Recurring SSID presence")
             bands = sorted(
                 set(
@@ -5024,10 +5023,7 @@ class ReportsBuilder:
                         "bands": bands,
                         "vendors": vendors,
                         "encryption": encryption,
-                        "days_seen": ssid_days,
-                        "presence_hours": self.hour_labels(ssid_hours),
-                        "common_hours": self.common_hours(ssid_hours),
-                        "common_start_hours": self.common_hours(ssid_start_hours),
+                        **ssid_pattern,
                         "presence_spans": self.session_spans(ssid_sessions),
                         "strongest_signal": (
                             int(strongest) if strongest is not None else ""
@@ -5463,7 +5459,10 @@ class ReportsBuilder:
         source = str((report or {}).get("source") or "").lower()
         report_type = str((report or {}).get("type") or "").lower()
         sessions = int(evidence.get("sessions") or 0)
-        days = len(evidence.get("days_seen") or [])
+        days = int(
+            evidence.get("distinct_dates_seen")
+            or len(evidence.get("days_seen") or [])
+        )
         if (report or {}).get("report_scope") == "population":
             if source in ("aprsis", "noaa", "usgs", "swpc"):
                 return "High"
@@ -5579,15 +5578,7 @@ class ReportsBuilder:
             return evidence["mac"]
         return ""
 
-    def ble_evidence(
-        self,
-        device,
-        sessions,
-        days,
-        hours,
-        start_hours,
-        spans,
-    ):
+    def ble_evidence(self, device, sessions, spans, pattern):
         """Return compact Bluetooth report evidence."""
         return {
             "mac": device.get("mac") or "",
@@ -5609,10 +5600,7 @@ class ReportsBuilder:
             "last_seen_epoch": record_time_epoch(device, "last_seen"),
             "sessions": len(sessions),
             "active_session": bool(device.get("active_session")),
-            "days_seen": days,
-            "presence_hours": self.hour_labels(hours),
-            "common_hours": self.common_hours(hours),
-            "common_start_hours": self.common_hours(start_hours),
+            **pattern,
             "presence_spans": spans,
             "signal_max": device.get("signal_max"),
             "signal_min": device.get("signal_min"),
@@ -5621,10 +5609,7 @@ class ReportsBuilder:
     def wifi_ap_evidence(self, ap):
         """Return compact AP report evidence."""
         sessions = self.sessions_in_window(self.device_sessions(ap))
-        hours = self.session_hour_counts(sessions)
-        start_hours = self.hour_counts(
-            [record_time_epoch(session, "start") for session in sessions]
-        )
+        pattern = self.presence_pattern_evidence(sessions)
         return {
             "ssid": ap.get("ssid") or "",
             "bssid": ap.get("bssid") or "",
@@ -5639,10 +5624,7 @@ class ReportsBuilder:
             "signal_max": ap.get("signal_max"),
             "sessions": len(sessions),
             "active_session": bool(ap.get("active_session")),
-            "days_seen": self.presence_days(sessions),
-            "presence_hours": self.hour_labels(hours),
-            "common_hours": self.common_hours(hours),
-            "common_start_hours": self.common_hours(start_hours),
+            **pattern,
             "presence_spans": self.session_spans(sessions),
         }
 
@@ -5744,6 +5726,9 @@ class ReportsBuilder:
         clipped_start = max(start, since)
         clipped["duration_sec"] = max(0, int(end - clipped_start))
         clipped["window_clipped"] = start < since
+        if start < since:
+            clipped["start_epoch"] = clipped_start
+            clipped["start"] = format_epoch(clipped_start)
         return clipped
 
     def session_with_duration(self, session):
@@ -5756,18 +5741,77 @@ class ReportsBuilder:
         return copied
 
     def presence_days(self, sessions):
-        """Return weekday labels for every day overlapped by BLE sessions."""
-        days = []
-        seen = set()
-        for session in sessions or []:
-            for day in self.session_days(session):
-                if day not in seen:
-                    seen.add(day)
-                    days.append(day)
-        return days
+        """Return distinct local calendar dates touched by presence sessions."""
+        return sorted(
+            {
+                day
+                for session in sessions or []
+                for day in self.session_days(session)
+            }
+        )
+
+    def presence_pattern_evidence(self, sessions):
+        """Build date-, weekday-, and visit-supported presence pattern fields."""
+        sessions = list(sessions or [])
+        days_seen = self.presence_days(sessions)
+        weekday_counts = Counter(
+            datetime.strptime(day, "%Y-%m-%d").strftime("%a")
+            for day in days_seen
+        )
+        weekday_order = {
+            (datetime(2000, 1, 3) + timedelta(days=offset)).strftime("%a"): offset
+            for offset in range(7)
+        }
+        total_dates = len(days_seen)
+        weekday_support = [
+            {"weekday": weekday, "count": count, "total": total_dates}
+            for weekday, count in sorted(
+                weekday_counts.items(),
+                key=lambda item: (-item[1], weekday_order.get(item[0], 7)),
+            )
+        ]
+
+        hours_by_date = defaultdict(set)
+        start_hours = Counter()
+        for session in sessions:
+            start, end = self.session_bounds(session)
+            if start is None or end is None:
+                continue
+            start_dt = datetime.fromtimestamp(start)
+            start_hours[start_dt.hour] += 1
+            current = start_dt.replace(minute=0, second=0, microsecond=0)
+            final = datetime.fromtimestamp(end).replace(
+                minute=0,
+                second=0,
+                microsecond=0,
+            )
+            while current <= final:
+                hours_by_date[current.date().isoformat()].add(current.hour)
+                current += self.one_hour()
+
+        active_hour_support = Counter()
+        for date_hours in hours_by_date.values():
+            active_hour_support.update(date_hours)
+        visit_count = sum(start_hours.values())
+        return {
+            # Existing consumers use this field's length as the recurrence
+            # count. Its values are now actual dates, not weekday categories.
+            "days_seen": days_seen,
+            "distinct_dates_seen": total_dates,
+            "weekday_support": weekday_support,
+            "presence_hours": self.hour_labels(active_hour_support),
+            "common_hours": self.common_hours(active_hour_support),
+            "common_hour_support": self.common_hour_patterns(
+                active_hour_support, total_dates, "days"
+            ),
+            "common_start_hours": self.common_hours(start_hours),
+            "common_start_hour_support": self.common_hour_patterns(
+                start_hours, visit_count, "visits"
+            ),
+        }
 
     def session_days(self, session):
-        """Return local weekday labels touched by one session."""
+        """Return local calendar dates touched by one session."""
         start, end = self.session_bounds(session)
         if start is None or end is None:
             return []
@@ -5785,7 +5829,7 @@ class ReportsBuilder:
             microsecond=0,
         )
         while current <= final:
-            days.append(current.strftime("%a"))
+            days.append(current.date().isoformat())
             current = current + self.one_day()
         return days
 
@@ -5993,7 +6037,37 @@ class ReportsBuilder:
 
     def common_hours(self, counts):
         """Return compact labels for the most common local hour buckets."""
-        return self.hour_range_labels([hour for hour, _count in counts.most_common(3)])
+        return [
+            self.hour_group_label(group)
+            for group in self.common_hour_groups(counts)
+        ]
+
+    def common_hour_patterns(self, counts, total, unit):
+        """Return frequent time ranges with the sessions or days supporting them."""
+        patterns = []
+        for group in self.common_hour_groups(counts):
+            support = min(int(counts.get(hour) or 0) for hour in group)
+            if support <= 0:
+                continue
+            patterns.append(
+                {
+                    "range": self.hour_group_label(group),
+                    "count": support,
+                    "total": int(total or 0),
+                    "unit": unit,
+                }
+            )
+        return patterns
+
+    def common_hour_groups(self, counts):
+        """Group adjacent hours from the three strongest supported buckets."""
+        selected = [
+            hour
+            for hour, _count in sorted(
+                counts.items(), key=lambda item: (-item[1], int(item[0]))
+            )[:3]
+        ]
+        return self.hour_range_groups(selected)
 
     def hour_labels(self, counts):
         """Return compact local hour ranges touched by presence sessions."""
@@ -6006,30 +6080,40 @@ class ReportsBuilder:
         separately is noisy for long sessions, so adjacent buckets such as
         04:00-05:00, 05:00-06:00, 06:00-07:00 are rendered as 04:00-07:00.
         """
+        return [self.hour_group_label(group) for group in self.hour_range_groups(hours)]
+
+    def hour_range_groups(self, hours):
+        """Return adjacent local-hour groups, including midnight wraparound."""
         normalized = sorted({int(hour) % 24 for hour in hours if hour is not None})
         if not normalized:
             return []
 
-        ranges = []
+        groups = []
         start = previous = normalized[0]
+        group = [start]
         for hour in normalized[1:]:
             if hour == previous + 1:
                 previous = hour
+                group.append(hour)
                 continue
-            ranges.append((start, previous))
+            groups.append(group)
             start = previous = hour
-        ranges.append((start, previous))
+            group = [hour]
+        groups.append(group)
 
         # If activity crosses midnight, merge the leading 00:00 run with the
         # trailing 23:00 run into one wraparound range, e.g. 22:00-02:00.
-        if len(ranges) > 1 and ranges[0][0] == 0 and ranges[-1][1] == 23:
-            first = ranges.pop(0)
-            last = ranges.pop()
-            ranges.append((last[0], first[1]))
+        if len(groups) > 1 and groups[0][0] == 0 and groups[-1][-1] == 23:
+            first = groups.pop(0)
+            last = groups.pop()
+            groups.append(last + first)
+        return groups
 
-        return [
-            "{:02d}:00-{:02d}:00".format(start, (end + 1) % 24) for start, end in ranges
-        ]
+    def hour_group_label(self, group):
+        """Format one (possibly midnight-wrapping) hour group."""
+        if not group:
+            return ""
+        return "{:02d}:00-{:02d}:00".format(group[0], (group[-1] + 1) % 24)
 
     def common_hour_text(self, counts):
         """Return a readable phrase for the most common activity hours."""

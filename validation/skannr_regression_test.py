@@ -2552,13 +2552,35 @@ def balance_signal(minimum, maximum):
 
 def balance_presence(evidence):
     parts = []
-    if evidence.get("days_seen"):
+    if evidence.get("weekday_support"):
+        weekdays = [
+            f"{item.get('weekday')} {item.get('count')}/{item.get('total')} days"
+            for item in evidence.get("weekday_support") or []
+        ]
+        parts.append(f"seen {balance_compact_list(weekdays, 7)}")
+    elif evidence.get("days_seen"):
         parts.append(f"seen {balance_compact_list(evidence.get('days_seen'), 7)}")
-    if evidence.get("common_hours"):
+    if evidence.get("common_hour_support"):
+        active = [
+            "{} ({}/{} {})".format(
+                item.get("range"), item.get("count"), item.get("total"), item.get("unit")
+            )
+            for item in evidence.get("common_hour_support") or []
+        ]
+        parts.append(f"active {balance_compact_list(active, 3)}")
+    elif evidence.get("common_hours"):
         parts.append(f"usually active {balance_compact_list(evidence.get('common_hours'), 3)}")
     elif evidence.get("presence_hours"):
         parts.append(f"active during {balance_compact_list(evidence.get('presence_hours'), 3)}")
-    if evidence.get("common_start_hours"):
+    if evidence.get("common_start_hour_support"):
+        starts = [
+            "{} ({}/{} {})".format(
+                item.get("range"), item.get("count"), item.get("total"), item.get("unit")
+            )
+            for item in evidence.get("common_start_hour_support") or []
+        ]
+        parts.append(f"starts {balance_compact_list(starts, 3)}")
+    elif evidence.get("common_start_hours"):
         parts.append(f"usually starts {balance_compact_list(evidence.get('common_start_hours'), 3)}")
     return "; ".join(parts)
 

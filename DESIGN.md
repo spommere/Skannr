@@ -1651,6 +1651,11 @@ Monitor client reports show client, probe, and activity context. This keeps the
 table readable without discarding the raw evidence fields. In the table, the
 Evidence cell is rendered as compact stacked label/value lines rather than a
 pipe-delimited log string.
+Presence recurrence is based on distinct local calendar dates and separate
+sessions. Weekday frequencies include their supporting date counts, active-hour
+ranges include their supporting date counts, and start-hour ranges include their
+supporting session counts. A single session spanning multiple dates is not
+classified as recurring presence.
 Materialized period reports use explicit evidence renderers for the same
 reason. PWS and APRS-IS weather station period rows are per-subject
 longitudinal rows, while NOAA, USGS, and SWPC period rows are population

@@ -1114,6 +1114,11 @@ evidence items are rendered as stacked labeled lines for readability. Related
 context is folded together where it improves readability: session state is part
 of `Observed`, Wi-Fi security is part of `Radio`, and strong-signal findings
 carry their signal value on the `Findings` line.
+Presence patterns count distinct local calendar dates and separate visits.
+Weekday frequencies show how many observed dates support each weekday, active
+hour ranges show the number of observed dates supporting the range, and arrival
+ranges show the number of visits supporting them. A multi-day session by itself
+does not count as recurring presence.
 Current population rows include multi-BSSID Wi-Fi SSID profiles, BLE
 private/randomized address clusters, local RF privacy exposure, APRS-IS weather
 station and mobile-station area patterns, NOAA tropical/hazard product sets,

@@ -9396,15 +9396,30 @@ function withCommonEvidenceItems(parts, evidence) {
 
 function presencePatternText(evidence) {
   const parts = [];
-  if (evidence.days_seen && evidence.days_seen.length) {
+  if (evidence.weekday_support && evidence.weekday_support.length) {
+    const weekdays = evidence.weekday_support.map((item) =>
+      `${item.weekday} ${item.count}/${item.total} days`
+    );
+    parts.push(`seen ${compactList(weekdays, 7)}`);
+  } else if (evidence.days_seen && evidence.days_seen.length) {
     parts.push(`seen ${compactList(evidence.days_seen, 7)}`);
   }
-  if (evidence.common_hours && evidence.common_hours.length) {
+  if (evidence.common_hour_support && evidence.common_hour_support.length) {
+    const active = evidence.common_hour_support.map((item) =>
+      `${item.range} (${item.count}/${item.total} ${item.unit})`
+    );
+    parts.push(`active ${compactList(active, 3)}`);
+  } else if (evidence.common_hours && evidence.common_hours.length) {
     parts.push(`usually active ${compactList(evidence.common_hours, 3)}`);
   } else if (evidence.presence_hours && evidence.presence_hours.length) {
     parts.push(`active during ${compactList(evidence.presence_hours, 3)}`);
   }
-  if (evidence.common_start_hours && evidence.common_start_hours.length) {
+  if (evidence.common_start_hour_support && evidence.common_start_hour_support.length) {
+    const starts = evidence.common_start_hour_support.map((item) =>
+      `${item.range} (${item.count}/${item.total} ${item.unit})`
+    );
+    parts.push(`starts ${compactList(starts, 3)}`);
+  } else if (evidence.common_start_hours && evidence.common_start_hours.length) {
     parts.push(`usually starts ${compactList(evidence.common_start_hours, 3)}`);
   }
   return parts.join("; ");

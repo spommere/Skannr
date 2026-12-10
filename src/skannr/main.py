@@ -80,7 +80,7 @@ from .paths import (
     ensure_owner,
 )
 from .persistence import load_persistence
-from .reports import ReportsBuilder, save_reports
+from .reports import REPORTS_SCHEMA_VERSION, ReportsBuilder, save_reports
 from .subject_history import SubjectHistoryBuilder
 from .snapshots import build_snapshot_from_sh, load_snapshots, save_snapshots
 
@@ -3306,6 +3306,11 @@ def repair_stale_cached_dependents_unlocked(window_days, history_epoch):
 def dependent_summary_is_stale(summary, history_epoch, window_days):
     """Return True when a cached summary no longer matches Subject History."""
     if not isinstance(summary, dict):
+        return True
+    if (
+        isinstance(summary.get("reports"), list)
+        and summary.get("reports_schema_version") != REPORTS_SCHEMA_VERSION
+    ):
         return True
     if summary.get("empty") or summary.get("empty_reason"):
         return True
