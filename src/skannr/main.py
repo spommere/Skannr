@@ -3064,6 +3064,7 @@ def subject_history_pending_jsonl_stats(history, loaded_state=None):
     """
     log_dir = configured_log_dir()
     enabled = enabled_subject_history_collectors()
+    enabled_collectors = tuple(sorted(enabled))
     device_collectors = tuple(
         collector
         for collector in SubjectHistoryBuilder.DEVICE_COLLECTORS
@@ -3100,7 +3101,7 @@ def subject_history_pending_jsonl_stats(history, loaded_state=None):
     sqlite_delta_stats = {}
     if store is not None:
         all_collectors = tuple(
-            dict.fromkeys(device_collectors + direct_collectors + enabled)
+            dict.fromkeys(device_collectors + direct_collectors + enabled_collectors)
         )
         current_sqlite_checkpoint = current_jsonl_checkpoint(log_dir, all_collectors)
         if current_sqlite_checkpoint.get("backend") == "sqlite":
@@ -3154,7 +3155,7 @@ def subject_history_pending_jsonl_stats(history, loaded_state=None):
                 subject_checkpoint, direct_collectors
             )
             subject_pending = sqlite_checkpoint_pending_stats(
-                subject_checkpoint, enabled
+                subject_checkpoint, enabled_collectors
             )
         else:
             device_pending = checkpoint_pending_stats(
@@ -3164,7 +3165,7 @@ def subject_history_pending_jsonl_stats(history, loaded_state=None):
                 subject_checkpoint, current_jsonl_checkpoint(log_dir, direct_collectors)
             )
             subject_pending = checkpoint_pending_stats(
-                subject_checkpoint, current_jsonl_checkpoint(log_dir, enabled)
+                subject_checkpoint, current_jsonl_checkpoint(log_dir, enabled_collectors)
             )
     else:
         device_pending = checkpoint_pending_stats(
@@ -3174,7 +3175,7 @@ def subject_history_pending_jsonl_stats(history, loaded_state=None):
             subject_checkpoint, current_jsonl_checkpoint(log_dir, direct_collectors)
         )
         subject_pending = checkpoint_pending_stats(
-            subject_checkpoint, current_jsonl_checkpoint(log_dir, enabled)
+            subject_checkpoint, current_jsonl_checkpoint(log_dir, enabled_collectors)
         )
     effective = combine_pending_jsonl_stats(device_pending, direct_pending)
     effective["device_checkpoint_source"] = device_checkpoint_source
