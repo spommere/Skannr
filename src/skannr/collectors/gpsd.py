@@ -13,7 +13,13 @@ from datetime import datetime, timezone
 
 from ..location import clear_observer_location, set_observer_location
 from ..log_utils import now_epoch
-from .base import BaseCollector, STATE_OFFLINE, STATE_ONLINE, STATE_RETRYING
+from .base import (
+    BaseCollector,
+    STATE_DETECTING,
+    STATE_OFFLINE,
+    STATE_ONLINE,
+    STATE_RETRYING,
+)
 
 
 class GPSDCollector(BaseCollector):
