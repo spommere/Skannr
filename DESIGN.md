@@ -1302,6 +1302,9 @@ and currently contains:
 - `state_documents`: cached views, annotations, alert state, SKIR output, hourly
   snapshots, and migration/import state.
 
+The `events_collector_event_idx` index supports per-collector event-ID cursor
+reads and pending-work counts. Time-window queries use the timestamp indexes.
+
 SQLite uses WAL mode, foreign keys, indexed range queries, and short-lived
 connections with a configurable busy timeout. Event writes are serialized by
 the persistence implementation. Startup applies retention using event timestamps. The default global retention is 30 days; BLE, Wi-Fi, Wi-Fi Monitor,
@@ -1706,10 +1709,12 @@ dashboard behavior lives in `src/skannr/static/app.js`; reusable table
 schemas/rendering live in `src/skannr/static/tables.js`.
 
 History is one top-level area with Subjects, Activity, Patterns, Correlations,
-and Map views. Collector selection stays with Subjects. Activity and Patterns
-present the existing Insights and Reports results within History; SKIR remains
-a separate top-level report. The bounded responses are built by the backend
-from SQLite-backed History data; browser code does not read raw database rows.
+and Map views. Collector selection stays with Subjects. Activity keeps the
+existing Insights results and also shows a bounded, recent SQLite event
+timeline for the selected range. Patterns presents the existing Reports
+results; SKIR remains a separate top-level report. The bounded responses are
+built by the backend from SQLite-backed History data; browser code does not
+read raw database rows.
 
 History Map uses locally bundled Leaflet and OpenStreetMap tiles. It displays a
 brief source/time tooltip on hover and opens a persistent event-evidence panel

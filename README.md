@@ -994,8 +994,9 @@ History remains available while the basemap is blank.
 
 The UI groups the history experience in one top-level History area with
 Subjects, Activity, Patterns, Correlations, and Map views. Subjects contains the
-collector/source selection and subject tables; Activity and Patterns show the
-existing Insights and Reports content. Hover over a map point for its source
+collector/source selection and subject tables; Activity shows the existing
+Insights plus a bounded SQLite event timeline, and Patterns shows the existing
+Reports content. Hover over a map point for its source
 and time, or click it to keep its event evidence open in the detail panel.
 The map table also shows a concise description from the stored event payload,
 such as an APRS station comment or decoded weather readings; the evidence link

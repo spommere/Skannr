@@ -643,6 +643,44 @@ table {
   width: 30%;
 }
 
+.activity-events-head {
+  margin-top: 24px;
+}
+
+.history-event-activity-table {
+  width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
+}
+
+.history-event-activity-table th,
+.history-event-activity-table td {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.history-event-activity-table th:first-child,
+.history-event-activity-table td:first-child {
+  width: 16%;
+}
+
+.history-event-activity-table th:nth-child(2),
+.history-event-activity-table td:nth-child(2) {
+  width: 10%;
+}
+
+.history-event-activity-table th:nth-child(3),
+.history-event-activity-table td:nth-child(3),
+.history-event-activity-table th:nth-child(4),
+.history-event-activity-table td:nth-child(4) {
+  width: 10%;
+}
+
+.history-event-activity-table th:nth-child(5),
+.history-event-activity-table td:nth-child(5) {
+  width: 18%;
+}
+
 .lan-events-table,
 .lan-identify-results-table,
 .collector-health-table {

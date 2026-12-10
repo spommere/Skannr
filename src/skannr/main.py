@@ -3095,21 +3095,93 @@ def subject_history_pending_jsonl_stats(history, loaded_state=None):
         device_checkpoint = device_summary.get("checkpoint") or {}
         device_checkpoint_source = "device_history"
 
-    device_pending = checkpoint_pending_stats(
-        device_checkpoint, current_jsonl_checkpoint(log_dir, device_collectors)
-    )
-    direct_pending = checkpoint_pending_stats(
-        subject_checkpoint, current_jsonl_checkpoint(log_dir, direct_collectors)
-    )
+    store = sqlite_event_store()
+    current_sqlite_checkpoint = None
+    sqlite_delta_stats = {}
+    if store is not None:
+        all_collectors = tuple(
+            dict.fromkeys(device_collectors + direct_collectors + enabled)
+        )
+        current_sqlite_checkpoint = current_jsonl_checkpoint(log_dir, all_collectors)
+        if current_sqlite_checkpoint.get("backend") == "sqlite":
+            current_collectors = current_sqlite_checkpoint.get("collectors") or {}
+            cursor_requests = set()
+            for collector in device_collectors:
+                old = (device_checkpoint or {}).get("collectors", {}).get(collector) or {}
+                cursor_requests.add(
+                    (collector, int((old.get("sqlite") or {}).get("event_id") or 0))
+                )
+            for collector in set(direct_collectors) | set(enabled):
+                old = (subject_checkpoint or {}).get("collectors", {}).get(collector) or {}
+                cursor_requests.add(
+                    (collector, int((old.get("sqlite") or {}).get("event_id") or 0))
+                )
+            sqlite_delta_stats = store.event_delta_stats_many(cursor_requests)
+
+            def sqlite_checkpoint_pending_stats(previous, collectors):
+                previous_collectors = (previous or {}).get("collectors") or {}
+                pending_by_collector = {}
+                pending_files = 0
+                pending_bytes = 0
+                for collector in collectors:
+                    current = current_collectors.get(collector) or {}
+                    if not current:
+                        continue
+                    old = previous_collectors.get(collector) or {}
+                    event_id = int((old.get("sqlite") or {}).get("event_id") or 0)
+                    stats = sqlite_delta_stats.get((collector, event_id)) or {}
+                    if stats.get("events", 0) <= 0:
+                        continue
+                    payload_bytes = int(stats.get("bytes") or 0)
+                    pending_by_collector[collector] = {
+                        "bytes": payload_bytes,
+                        "events": int(stats.get("events") or 0),
+                        "files": 1,
+                    }
+                    pending_bytes += payload_bytes
+                    pending_files += 1
+                return {
+                    "pending": pending_bytes > 0,
+                    "pending_bytes": pending_bytes,
+                    "pending_files": pending_files,
+                    "pending_by_collector": pending_by_collector,
+                }
+
+            device_pending = sqlite_checkpoint_pending_stats(
+                device_checkpoint, device_collectors
+            )
+            direct_pending = sqlite_checkpoint_pending_stats(
+                subject_checkpoint, direct_collectors
+            )
+            subject_pending = sqlite_checkpoint_pending_stats(
+                subject_checkpoint, enabled
+            )
+        else:
+            device_pending = checkpoint_pending_stats(
+                device_checkpoint, current_jsonl_checkpoint(log_dir, device_collectors)
+            )
+            direct_pending = checkpoint_pending_stats(
+                subject_checkpoint, current_jsonl_checkpoint(log_dir, direct_collectors)
+            )
+            subject_pending = checkpoint_pending_stats(
+                subject_checkpoint, current_jsonl_checkpoint(log_dir, enabled)
+            )
+    else:
+        device_pending = checkpoint_pending_stats(
+            device_checkpoint, current_jsonl_checkpoint(log_dir, device_collectors)
+        )
+        direct_pending = checkpoint_pending_stats(
+            subject_checkpoint, current_jsonl_checkpoint(log_dir, direct_collectors)
+        )
+        subject_pending = checkpoint_pending_stats(
+            subject_checkpoint, current_jsonl_checkpoint(log_dir, enabled)
+        )
     effective = combine_pending_jsonl_stats(device_pending, direct_pending)
     effective["device_checkpoint_source"] = device_checkpoint_source
     effective["direct_checkpoint_source"] = (
         "subject_history" if subject_checkpoint is not None else "none"
     )
 
-    subject_pending = checkpoint_pending_stats(
-        subject_checkpoint, current_jsonl_checkpoint(log_dir, enabled)
-    )
     effective["subject_checkpoint_pending_bytes"] = subject_pending.get(
         "pending_bytes", 0
     )

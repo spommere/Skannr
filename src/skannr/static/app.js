@@ -65,6 +65,7 @@ let historyLeafletPointLayer = null;
 let historyMapNeedsFit = true;
 let historyMapTileErrorShown = false;
 let historyCorrelationQuerySerial = 0;
+let historyActivityQuerySerial = 0;
 let historyMapQuerySerial = 0;
 let findingsHistoryLoaded = false;
 let rtl433ScannerState = {};
@@ -334,6 +335,7 @@ function showHistoryView(name) {
     view.classList.toggle("active", view.id === `history-view-${name}`);
   });
   syncHistoryStatus(name);
+  if (name === "activity") loadHistoryActivity();
   if (name === "correlations") loadHistoryCorrelations();
   if (name === "map") {
     loadHistoryMap();
@@ -382,6 +384,58 @@ function historyRangeQueryString() {
   if (range.until !== undefined) params.set("until", String(range.until));
   const query = params.toString();
   return query ? `?${query}` : "";
+}
+
+function loadHistoryActivity() {
+  const serial = ++historyActivityQuerySerial;
+  const status = document.getElementById("history-event-activity-status");
+  const tbody = document.getElementById("history-event-activity-list");
+  if (status) {
+    status.hidden = false;
+    status.textContent = "Loading stored event activity…";
+    status.className = "status-strip warning";
+  }
+  const rangeQuery = historyRangeQueryString();
+  const activityQuery = rangeQuery
+    ? `${rangeQuery}&limit=200`
+    : "?limit=200";
+  fetchJson(`/history/v2/activity${activityQuery}`)
+    .then((payload) => {
+      if (serial !== historyActivityQuerySerial) return;
+      const activity = Array.isArray(payload.activity) ? payload.activity : [];
+      if (tbody) {
+        tbody.innerHTML = "";
+        activity.forEach((item) => {
+          const tr = document.createElement("tr");
+          [
+            formatHistoryEpoch(item.timestamp_epoch),
+            item.collector || "—",
+            item.type || "—",
+            item.severity || "—",
+            item.subject || "—",
+            item.summary || "—"
+          ].forEach((value) => {
+            const td = document.createElement("td");
+            td.textContent = String(value);
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        });
+      }
+      if (status) {
+        status.textContent = activity.length
+          ? `Showing ${activity.length} recent stored event${activity.length === 1 ? "" : "s"}.`
+          : "No stored events in this History range.";
+        status.className = "status-strip muted";
+      }
+    })
+    .catch((error) => {
+      if (serial !== historyActivityQuerySerial) return;
+      if (status) {
+        status.textContent = `Stored event activity unavailable: ${error.message || error}`;
+        status.className = "status-strip alert";
+      }
+    });
 }
 
 function formatHistoryEpoch(epoch) {
@@ -662,6 +716,7 @@ if (viewWindowFilter) {
 const historyRangeFilter = document.getElementById("history-range-filter");
 if (historyRangeFilter) {
   historyRangeFilter.addEventListener("change", () => {
+    if (activeHistoryView === "activity") loadHistoryActivity();
     if (activeHistoryView === "correlations") loadHistoryCorrelations();
     if (activeHistoryView === "map") {
       historyMapNeedsFit = true;
@@ -785,6 +840,7 @@ const historyRefreshButton = document.getElementById("history-refresh");
 if (historyRefreshButton) {
   historyRefreshButton.addEventListener("click", () => {
     refreshDerivedViews("manual");
+    if (activeHistoryView === "activity") loadHistoryActivity();
     if (activeHistoryView === "correlations") loadHistoryCorrelations();
     if (activeHistoryView === "map") {
       historyMapNeedsFit = true;
@@ -810,6 +866,9 @@ buildSubtabs();
 loadCollectorMetadata();
 loadViewMetadata();
 setInterval(renderLiveTables, 30000);
+setInterval(() => {
+  if (activeHistoryView === "activity") loadHistoryActivity();
+}, 30000);
 ["focus", "pageshow", "online"].forEach((eventName) => {
   window.addEventListener(eventName, refreshAfterBrowserWake);
 });

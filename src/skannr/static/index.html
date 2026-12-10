@@ -203,6 +203,17 @@
           <thead id="insights-head"></thead>
           <tbody id="insights-list"></tbody>
         </table>
+        <div class="panel-head activity-events-head">
+          <h3>Stored event activity</h3>
+          <span class="muted">Recent SQLite events in the selected History range</span>
+        </div>
+        <div id="history-event-activity-status" class="status-strip muted" hidden></div>
+        <table id="history-event-activity-table" class="system-status-table history-event-activity-table">
+          <thead>
+            <tr><th>Time</th><th>Collector</th><th>Event</th><th>Severity</th><th>Subject</th><th>Summary</th></tr>
+          </thead>
+          <tbody id="history-event-activity-list"></tbody>
+        </table>
         </div>
 
       <div id="history-view-patterns" class="history-view" role="tabpanel" aria-labelledby="history-tab-patterns" tabindex="0">

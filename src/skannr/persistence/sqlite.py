@@ -15,7 +15,7 @@ from .base import BasePersistence
 from .projection import project_identifiers, project_locations
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DEFAULT_RETENTION_DAYS = 30
 DEFAULT_COLLECTOR_RETENTION_DAYS = {
     "ble": 8,
@@ -140,6 +140,9 @@ class SQLitePersistence(BasePersistence):
                 if version < 3:
                     self._create_documents_table(connection)
                     connection.execute("PRAGMA user_version = 3")
+                if version < 4:
+                    self._create_collector_event_index(connection)
+                    connection.execute("PRAGMA user_version = 4")
         finally:
             connection.close()
 
@@ -164,9 +167,18 @@ class SQLitePersistence(BasePersistence):
             "CREATE INDEX events_collector_time_idx "
             "ON events(collector, timestamp_epoch, event_id)"
         )
+        SQLitePersistence._create_collector_event_index(connection)
         connection.execute(
             "CREATE INDEX events_type_time_idx "
             "ON events(event_type, timestamp_epoch, event_id)"
+        )
+
+    @staticmethod
+    def _create_collector_event_index(connection):
+        """Index incremental collector reads and cursor-based delta counts."""
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS events_collector_event_idx "
+            "ON events(collector, event_id)"
         )
 
     @staticmethod
@@ -585,6 +597,40 @@ class SQLitePersistence(BasePersistence):
         return {
             "events": int(row["event_count"] or 0),
             "bytes": int(row["payload_bytes"] or 0),
+        }
+
+    def event_delta_stats_many(self, cursors):
+        """Return pending counts for several collector cursors in one query."""
+        requests = sorted(
+            {
+                (str(collector), int(event_id or 0))
+                for collector, event_id in cursors
+                if str(collector)
+            }
+        )
+        if not requests:
+            return {}
+        select = (
+            "SELECT ? AS collector, ? AS after_event_id, "
+            "COUNT(*) AS event_count, "
+            "COALESCE(SUM(LENGTH(event_json)), 0) AS payload_bytes "
+            "FROM events WHERE collector = ? AND event_id > ?"
+        )
+        sql = " UNION ALL ".join(select for _request in requests)
+        parameters = []
+        for collector, event_id in requests:
+            parameters.extend((collector, event_id, collector, event_id))
+        connection = self.connect()
+        try:
+            rows = connection.execute(sql, parameters).fetchall()
+        finally:
+            connection.close()
+        return {
+            (row["collector"], int(row["after_event_id"])): {
+                "events": int(row["event_count"] or 0),
+                "bytes": int(row["payload_bytes"] or 0),
+            }
+            for row in rows
         }
 
     def query_collector_summaries(self, since=None, until=None, limit=500):

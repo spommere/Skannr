@@ -1089,6 +1089,12 @@ class SubjectHistoryBuilder:
         ):
             if self.direct_observation_from_event(collector, event) is not None:
                 return True
+        if (checkpoint or {}).get("backend") == "sqlite":
+            probed = (probe_checkpoint.get("collectors") or {}).get(collector)
+            if probed is not None:
+                checkpoint.setdefault("collectors", {})[collector] = copy.deepcopy(
+                    probed
+                )
         return False
 
     def recover_empty_enabled_direct_checkpoints(
